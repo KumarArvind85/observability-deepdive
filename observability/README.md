@@ -39,6 +39,114 @@ $env:OBS_LIVE = "1"; npm run e2e  # also runs the live specs (PowerShell); the s
 
 Live specs are skipped unless `OBS_LIVE=1` and `OPENAI_API_KEY` are both set, so `npm run e2e` never spends tokens by accident. `OPENAI_MODEL` selects the model (default `gpt-4.1-mini`).
 
+## Generate and view the results (step by step)
+
+Run everything from the `observability` folder.
+
+### 1. One-time setup
+
+```powershell
+cd observability
+npm install
+npx playwright install chromium     # browser for the HTML report viewer and the PDF build
+copy .env.example .env              # optional: Langfuse keys, OpenAI key (bash: cp .env.example .env)
+```
+
+Without a `.env` everything still works offline; traces just aren't sent to Langfuse.
+
+### 2. Generate a run
+
+| Command | What runs | Model | Cost |
+|---|---|---|---|
+| `npm run e2e` | Playwright specs in `examples/` (live specs skipped) | Scripted, offline | Illustrative only |
+| `$env:OBS_LIVE="1"; npm run e2e` | Also the two live specs (PowerShell; bash: `OBS_LIVE=1 npm run e2e`) | Real OpenAI + real browser | Real, needs API credit |
+| `npm run demo` | One agent run outside Playwright Test, prints the report to the console | Scripted | Illustrative only |
+| `npm run demo:live` | Same with a real model and browser | Real OpenAI | Real |
+
+At the end of `npm run e2e` you'll see:
+
+```
+[observability] token report: …\observability\reports\local-20261211-170511\summary.md
+  1 passed (3.1s)
+```
+
+To name the run yourself (it also becomes the Langfuse session), set `OBS_RUN_ID` first, e.g. `$env:OBS_RUN_ID="checkout-baseline"`.
+
+### 3. View it in the Playwright HTML report
+
+```powershell
+npx playwright show-report      # opens http://localhost:9323; Ctrl+C to stop
+```
+
+1. Click a test, e.g. **opens the search dialog**.
+2. **Annotations** at the top: `langfuse-trace` is the trace id (search for it in Langfuse); `agent-report` is the path of the same report on disk.
+3. Scroll to **Attachments** and expand **`agent-report.md`**. It shows, in this order:
+   - **Summary**: status (or the error, e.g. a 429), skill and version, model, **total duration**, trace id.
+   - **Totals**: LLM calls, input/output/total/cached tokens, **cost (USD)**.
+   - **Context window per model call**: for each call, `in`/`out` tokens, cost, **latency (`ms`)**, and how the input tokens split into `system`, `skill`, `tools` (definitions), `user`, `asst` (history) and `results` (tool results). `↳ <tool>` rows are model calls made inside a tool.
+   - **Tokens by tool**: per tool, calls, `schema`, `args`, `result 1st`, `result all` (including re-sends as history), `nested` (its own model calls) and `total`.
+   - **Tokens by skill**: the skill's size in the first request, how many requests carried it, and the total over all requests.
+   - **Timeline**: the span tree with the **duration of every step** (skill load, each model call, each tool call), tokens and cost per call, tool arguments, and errors.
+4. Expand **`agent-usage.json`** for the same numbers as JSON (fields explained in section 8 of the [guide PDF](docs/skill-observability-guide.pdf)).
+5. Click **`agent-spans.jsonl`** to download every span: the full request (all messages + tool definitions) and response of each model call, tool input/output, usage, cost and duration.
+
+### 4. View it as local files
+
+Open `reports/<run-id>/summary.md` (in VS Code: `Ctrl+Shift+V` for a formatted preview). It lists every agent run of that test run, most expensive first, with tokens, cost, the most expensive tool, and a link to each run's `report.md`. Each run folder also has `usage.json` and `spans.jsonl`. A new folder is created per run, so older runs are kept; `playwright-report/` is overwritten each time.
+
+Query tokens, latency and cost of one run from the terminal (PowerShell):
+
+```powershell
+Get-Content reports\<run-id>\<test-folder>\spans.jsonl | ConvertFrom-Json |
+  Select-Object name, type, durationMs, @{n='in';e={$_.usage.input}}, @{n='out';e={$_.usage.output}},
+                @{n='usd';e={ if ($_.cost) { $_.cost.total } else { $_.metadata.localCost.usd } }} |
+  Format-Table -AutoSize
+```
+
+```
+name                                      type       durationMs   in out usd
+agent.run                                 agent             463
+skill.load                                span              386
+llm.call #1                               generation         17 2931  64 0.0012748
+tool.read_skill_guide                     tool                5
+llm.call #2                               generation         16 6464  26 0.0026272
+llm.call (inside summarize_page_snapshot) generation          1  253  13 0.000122
+…
+```
+
+### 5. View it in Langfuse (if keys are set)
+
+1. Open your Langfuse project → **Tracing**. Filter **Is Root Observation = true** to get one row per agent run, with name, latency, tokens and cost columns. Or open **Sessions** → your run id (`OBS_RUN_ID`) to see all tests of one run together.
+2. Click a trace. The left side is the tree (`agent.run` → `skill.load`, `llm.call #N`, `tool.*`); each node shows its latency and, for model calls, tokens. **Timeline** shows the same tree as a latency waterfall.
+3. Click an **`llm.call`**:
+   - **Input**: the complete context window that was sent (messages and tool definitions).
+   - **Output**: the model's reply, including tool calls.
+   - Header: model, latency, input/output tokens and cost.
+   - **Metadata → `contextWindow.segments`**: how the input tokens split by part; `latencyMs`, `finishReason`.
+4. Click a **`tool.*`** span for arguments, result and `durationMs`; **`skill.load`** for path, version, sha256 and git commit.
+5. Click **`agent.run`** → **Metadata → `usage`** for the per-skill and per-tool totals (the same object as `agent-usage.json`).
+6. Use the filters (**Tags**, **Trace Name**, **Metadata** such as `skill`, `testId`, `retry`) to narrow down, and **Dashboards** to chart tokens, cost and latency over time.
+
+Traces can take 10–30 seconds to appear. Failed calls show as `ERROR` with the provider's message.
+
+### Where to find each metric
+
+| Metric | HTML report (`agent-report.md`) | `agent-usage.json` | `spans.jsonl` | Langfuse |
+|---|---|---|---|---|
+| Total tokens and cost of a run | Totals | `usage.totalTokens`, `usage.costUsd` | sum over `generation` spans | trace header |
+| Tokens and cost per model call | Context window table (`in`, `out`, `cost`) | – | `usage`, `cost` / `metadata.localCost` | each `llm.call` |
+| Latency per model call | Context window table (`ms`), Timeline | – | `durationMs`, `metadata.latencyMs` | each `llm.call`, Timeline view |
+| Latency per tool call | Timeline | – | `durationMs` on `tool.*` | each `tool.*` |
+| Run duration | Summary (`duration`) | `durationMs` | `durationMs` on `agent.run` | trace latency |
+| Complete context window | – (download `agent-spans.jsonl`) | – | `input` of `generation` spans | `llm.call` → Input |
+| Context split (skill / tools / history / results) | Context window table | `usage.inputByKind` | `metadata.contextWindow.segments` | `llm.call` → Metadata |
+| Tokens per tool (incl. nested model calls) | Tokens by tool | `usage.byTool` | – | `agent.run` → Metadata → `usage` |
+| Tokens per skill | Tokens by skill | `usage.bySkill` | – | `agent.run` → Metadata → `usage` |
+| Skill version / hash | Summary | `skill`, `skillVersion` | `skill.load` metadata | `skill.load`, trace metadata |
+| Errors | Summary status, Timeline | `status` | `level`, `statusMessage` | `ERROR` observations |
+
+Token totals and per-call usage are exact (provider-reported). The splits by part, tool and skill are estimates scaled to those totals; see [What is exact and what is an estimate](#what-is-exact-and-what-is-an-estimate).
+
 ## Workflow: sequence of events
 
 ```mermaid

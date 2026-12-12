@@ -7,6 +7,7 @@ For every agent run inside a Playwright test it records:
 - **The complete context window** sent on each model call: system prompt, injected skill, tool definitions, history and tool results.
 - **Tokens** per call, as reported by the provider, plus how they split across the skill and each tool (including model calls made inside a tool).
 - **Cost** per call and per run.
+- **Latency** of every model call, tool call and the whole run.
 - **Which exact skill file** was loaded (version and sha256), and which test, retry and CI run produced the trace.
 
 You can view the results in three places: the **Playwright HTML report** (`agent-report.md`, `agent-usage.json` and `agent-spans.jsonl` attachments on each test), **local files** under `observability/reports/`, and **Langfuse** (optional).
@@ -24,7 +25,23 @@ npm run e2e                       # Playwright specs (offline scripted model)
 npx playwright show-report        # open a test, then Attachments
 ```
 
-To export traces to Langfuse or run against a real OpenAI model, copy `observability/.env.example` to `observability/.env` and fill in the keys. `.env` is git-ignored.
+To export traces to Langfuse or run against a real OpenAI model, copy `observability/.env.example` to `observability/.env` and fill in the keys. `.env` is git-ignored. Then use `$env:OBS_LIVE="1"; npm run e2e` (PowerShell) or `OBS_LIVE=1 npm run e2e` (bash) to include the live specs, which need OpenAI API credit.
+
+## Viewing tokens, cost and latency
+
+After `npm run e2e`:
+
+1. **Playwright HTML report:** run `npx playwright show-report`, click a test, and expand **Attachments → `agent-report.md`**. It shows:
+   - **Totals:** tokens and cost.
+   - **Context window per model call:** input/output tokens, cost, latency in ms, and how the input splits across system prompt, skill, tool definitions, history and tool results.
+   - **Tokens by tool and by skill.**
+   - **Timeline:** the duration of every step.
+
+   `agent-usage.json` has the same numbers as JSON, and `agent-spans.jsonl` has the full requests and responses.
+2. **Local files:** `observability/reports/<run-id>/summary.md` lists all agent runs of the test run, most expensive first. The console prints its path at the end of `npm run e2e`.
+3. **Langfuse:** go to **Tracing** (or **Sessions** → run id) and open a trace. Click an `llm.call` to see the full context window, tokens, cost and latency. The **Timeline** view shows latency as a waterfall.
+
+The step-by-step guide, including a table of where each metric appears, is in [observability/README.md → Generate and view the results](observability/README.md#generate-and-view-the-results-step-by-step).
 
 ## Documentation
 
