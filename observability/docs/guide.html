@@ -1,0 +1,673 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Observability for AI agents in Playwright: context, tokens and cost</title>
+<style>
+  @page { size: A4; }
+  :root { --ink:#1b1f24; --muted:#57606a; --line:#d0d7de; --accent:#6f42c1; --accent2:#0969da; --bg:#f6f8fa; --ok:#1a7f37; --warn:#9a6700; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; color: var(--ink); font-size: 10.5pt; line-height: 1.5; margin: 0; }
+  h1 { font-size: 26pt; margin: 0 0 6px; line-height: 1.15; }
+  h2 { font-size: 16pt; margin: 0 0 10px; padding-bottom: 6px; border-bottom: 2px solid var(--accent); page-break-before: always; break-before: page; }
+  h3 { font-size: 12pt; margin: 18px 0 6px; color: var(--accent); }
+  h4 { font-size: 10.5pt; margin: 12px 0 4px; }
+  p { margin: 6px 0; }
+  code, pre { font-family: "Cascadia Code", Consolas, "Courier New", monospace; font-variant-ligatures: none; font-feature-settings: "calt" 0, "liga" 0; }
+  code { background: var(--bg); padding: 0 3px; border-radius: 3px; font-size: 9pt; }
+  pre { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; font-size: 8.3pt; line-height: 1.4; white-space: pre-wrap; word-break: break-word; page-break-inside: avoid; break-inside: avoid; margin: 6px 0 10px; }
+  pre .c { color: #6e7781; }
+  pre .k { color: #cf222e; }
+  pre .s { color: #0a3069; }
+  pre .h { background: #fff8c5; }
+  table { border-collapse: collapse; width: 100%; margin: 6px 0 12px; font-size: 9pt; page-break-inside: avoid; break-inside: avoid; }
+  th, td { border: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: var(--bg); }
+  td.n, th.n { text-align: right; white-space: nowrap; }
+  .muted { color: var(--muted); }
+  .small { font-size: 9pt; }
+  .callout { border-left: 4px solid var(--accent2); background: #ddf4ff; padding: 8px 12px; border-radius: 4px; margin: 10px 0; page-break-inside: avoid; }
+  .callout.warn { border-color: var(--warn); background: #fff8c5; }
+  .callout.ok { border-color: var(--ok); background: #dafbe1; }
+  .callout b:first-child { display: block; margin-bottom: 2px; }
+  .cover { height: 250mm; display: flex; flex-direction: column; justify-content: space-between; }
+  .cover .band { background: linear-gradient(135deg, #6f42c1, #0969da); color: white; padding: 28px 26px; border-radius: 10px; }
+  .cover .band h1 { color: white; }
+  .cover .band p { color: #eef; font-size: 12pt; }
+  .pill { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px; font-size: 8.5pt; margin: 2px 4px 2px 0; background: white; }
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 10px 0; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px; page-break-inside: avoid; }
+  .card h4 { margin-top: 0; color: var(--accent2); }
+  .toc ol { padding-left: 26px; margin: 4px 0; }
+  .toc li { margin: 2px 0; }
+  .step { display: grid; grid-template-columns: 30px 1fr; gap: 8px; margin: 10px 0; page-break-inside: avoid; }
+  .step .num { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: white; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 10pt; }
+  .arch { display: grid; grid-template-columns: 1fr 1.25fr 1fr; gap: 8px; align-items: stretch; margin: 10px 0; }
+  .arch .box { border: 2px solid var(--line); border-radius: 8px; padding: 8px; font-size: 9pt; }
+  .arch .box.inst { border-color: var(--accent); background: #fbf8ff; }
+  .arch .box h4 { margin: 0 0 4px; }
+  .arch .arrow { text-align: center; font-size: 16pt; color: var(--muted); }
+  .kv td:first-child { width: 36%; word-break: break-word; font-family: Consolas, monospace; font-size: 8.5pt; }
+  svg text { font-family: "Segoe UI", Arial, sans-serif; }
+  .nobreak { page-break-inside: avoid; break-inside: avoid; }
+</style>
+</head>
+<body>
+
+<!-- ============================ COVER ============================ -->
+<section class="cover">
+  <div>
+    <div class="band">
+      <p style="margin:0 0 8px; font-size:10pt; letter-spacing:.08em; text-transform:uppercase;">testdino-hq / playwright-skill · observability</p>
+      <h1>Observability for AI agents in Playwright</h1>
+      <p>What went into the model's context window, how many tokens it used, which skill and which tool consumed them, and what it cost, for every agent run in a Playwright test.</p>
+    </div>
+    <div style="margin-top:18px">
+      <span class="pill">TypeScript</span><span class="pill">Playwright Test</span><span class="pill">OpenTelemetry</span><span class="pill">Langfuse</span><span class="pill">Playwright HTML report</span><span class="pill">agent-usage.json</span>
+    </div>
+    <div class="toc" style="margin-top:22px">
+      <h3 style="margin-top:0">Contents</h3>
+      <ol>
+        <li>Summary</li>
+        <li>The core idea: where tokens are actually spent</li>
+        <li>Architecture</li>
+        <li>Sequence of events in one agent run</li>
+        <li>Where the code is instrumented (7 points)</li>
+        <li>How tokens are measured</li>
+        <li>How cost is measured</li>
+        <li><code>agent-usage.json</code>, field by field</li>
+        <li>Walkthrough: one run under <code>playwright-cli/SKILL.md</code></li>
+        <li>Where to see it: HTML report, local files, Langfuse</li>
+        <li>Privacy and safety</li>
+        <li>Adopting this in another Playwright TypeScript project</li>
+        <li>Limitations and FAQ</li>
+        <li>Appendix: commands, environment variables, file map</li>
+      </ol>
+    </div>
+  </div>
+  <p class="muted small">All numbers in this document come from real runs of the code in <code>observability/</code>. The example run uses an offline <b>scripted model</b> with illustrative prices, so it can be repeated at no cost; the same pipeline is used unchanged with a real OpenAI model. Generated from <code>observability/docs/guide.html</code> (<code>npm run docs:pdf</code>).</p>
+</section>
+
+<!-- ============================ 1 ============================ -->
+<h2>1. Summary</h2>
+<p>Teams increasingly use LLM agents together with Playwright: an agent reads a <b>skill</b> (a <code>SKILL.md</code> guide), decides what to do, and drives the browser through tools. The cost and behaviour of these runs are invisible by default. Typical questions are:</p>
+<ul>
+  <li>What exactly did we send to the model on each call (the <b>complete context window</b>)?</li>
+  <li>How many tokens did each call use, and <b>what did it cost</b>?</li>
+  <li>How much of that is the <b>skill</b> itself, and how much each <b>tool</b> adds (e.g. a large page snapshot)?</li>
+  <li>Did a tool make its own model call, and how much did that use?</li>
+  <li>Which test, which CI run, and which exact version of the skill produced this?</li>
+</ul>
+<p>We answer all of these by instrumenting the <b>agent runtime</b>, at the boundary where it calls the model and where it executes tools. Every run is recorded once and shown in three places:</p>
+<div class="grid3">
+  <div class="card"><h4>Playwright HTML report</h4>Each test gets <code>agent-report.md</code>, <code>agent-usage.json</code> and <code>agent-spans.jsonl</code> as attachments. No extra service needed.</div>
+  <div class="card"><h4>Local files in the repo</h4><code>reports/&lt;run-id&gt;/summary.md</code> for the whole run, plus a folder per test. Works offline and in CI.</div>
+  <div class="card"><h4>Langfuse (optional)</h4>The same trace as an interactive tree with session, filters, dashboards and cost. Cloud or self-hosted.</div>
+</div>
+<div class="callout ok"><b>What it takes in another project</b>Install the dependencies, copy <code>observability/src</code> (or consume it as a package), route your model calls through the provided <code>LlmClient</code> interface, and import <code>test</code> from the fixture instead of <code>@playwright/test</code>. Section 12 has the step-by-step checklist.</div>
+
+<!-- ============================ 2 ============================ -->
+<h2>2. The core idea: where tokens are actually spent</h2>
+<p><b>Playwright does not consume tokens.</b> A click, a fill or a snapshot is a browser action. Tokens are consumed only when the agent runtime sends a request to the LLM. So the instrumentation lives in the agent runtime, not in Playwright:</p>
+<pre>
+Playwright test ──► agent runtime ──► <b>LLM client</b>  ◄── tokens are spent here (input + output)
+                         │
+                         └──────────► <b>tools</b>  ──► playwright-cli / browser   (no tokens of its own)
+                                        └──► optional model call inside a tool  (tokens, counted separately)
+</pre>
+<p>A tool still has an indirect token cost, because what it produces travels through the context window:</p>
+<table>
+  <tr><th>Part of a tool</th><th>Where it costs tokens</th></tr>
+  <tr><td>Its <b>definition</b> (name, description, JSON schema)</td><td>Input tokens of <i>every</i> request that offers the tool</td></tr>
+  <tr><td>The <b>arguments</b> the model writes to call it</td><td>Output tokens of the response that calls it</td></tr>
+  <tr><td>Its <b>result</b> (e.g. a page snapshot or a guide)</td><td>Input tokens of the next request, <b>and of every later request</b>, because it stays in the history</td></tr>
+  <tr><td>A <b>model call made inside</b> the tool</td><td>Its own, real input and output tokens</td></tr>
+</table>
+<div class="callout"><b>The capture point is the final request</b>We record each request <i>after</i> the skill, history and tool definitions have been assembled, immediately before it goes to the provider. That is exactly what the model saw. Provider-internal instructions or hidden processing cannot be seen by any client-side tool.</div>
+
+<!-- ============================ 3 ============================ -->
+<h2>3. Architecture</h2>
+<div class="arch">
+  <div class="box"><h4>Playwright Test</h4>
+    <code>examples/agent.spec.ts</code><br/>uses fixture <code>agentRun</code><br/><br/>
+    <code>playwright.config.ts</code><br/>loads <code>.env</code>, sets one <code>OBS_RUN_ID</code> per run, HTML reporter, global teardown
+  </div>
+  <div class="box inst"><h4>Instrumented agent runtime (<code>src/</code>)</h4>
+    <b>agent.ts</b> loop: model ⇄ tools<br/>
+    <b>skill.ts</b> loads <code>SKILL.md</code> → <code>skill.load</code> span<br/>
+    <b>llm.ts</b> wraps the model client → one <i>generation</i> per call<br/>
+    <b>tools.ts</b> one <i>tool</i> span per call<br/>
+    <b>context.ts</b> splits each request into parts<br/>
+    <b>ledger.ts</b> per-run totals by skill/tool<br/>
+    <b>pricing.ts</b> cost<br/>
+    <b>redact.ts</b> secrets/PII removed before recording
+  </div>
+  <div class="box"><h4>Outputs</h4>
+    <b>instrumentation.ts</b> one OpenTelemetry tracer provider with two processors:<br/>
+    • <b>LangfuseSpanProcessor</b> → Langfuse (if keys)<br/>
+    • <b>LocalTraceCollector</b> → <code>local-report.ts</code>:<br/>
+    &nbsp;&nbsp;HTML-report attachments<br/>
+    &nbsp;&nbsp;<code>reports/&lt;run&gt;/…</code> files<br/>
+    &nbsp;&nbsp;<code>summary.md</code> (global teardown)
+  </div>
+</div>
+<p>The tracing is standard <b>OpenTelemetry</b>, written with the Langfuse TypeScript SDK (<code>@langfuse/tracing</code>, <code>@langfuse/otel</code>). Every recorded item is a <i>span</i>; Langfuse calls them <i>observations</i>. The span types used:</p>
+<table>
+  <tr><th>Span name</th><th>Type</th><th>One per…</th><th>Records</th></tr>
+  <tr><td><code>agent.run</code></td><td>agent</td><td>agent run (trace root)</td><td>task, final answer, status, run usage summary</td></tr>
+  <tr><td><code>skill.load</code></td><td>span</td><td>skill loaded</td><td>path, version, sha256, git commit, size, estimated tokens</td></tr>
+  <tr><td><code>llm.call #N</code></td><td>generation</td><td>model call by the agent loop</td><td>full request (messages + tool definitions), response, model, token usage, cost, context breakdown</td></tr>
+  <tr><td><code>tool.&lt;name&gt;</code></td><td>tool</td><td>tool call</td><td>arguments, result, duration, result size, errors</td></tr>
+  <tr><td><code>llm.call (inside &lt;tool&gt;)</code></td><td>generation</td><td>model call made by a tool</td><td>same as above; a child of the tool span</td></tr>
+</table>
+<p>Two plumbing details are what make the trace a correct tree:</p>
+<ul>
+  <li><b>Async context propagation.</b> <code>initTracing()</code> registers an <code>AsyncLocalStorageContextManager</code>. Without it, every span would be a separate trace instead of a tree. (We hit exactly this bug while building it, and a test now guards it.)</li>
+  <li><b>Run state.</b> <code>run-context.ts</code> keeps per-run state (ledger, capture policy, the tool that is currently executing) in <code>AsyncLocalStorage</code>. That is how a model call made from inside a tool is attributed to that tool automatically.</li>
+</ul>
+
+<!-- ============================ 4 ============================ -->
+<h2>4. Sequence of events in one agent run</h2>
+<div id="seq" class="nobreak"></div>
+<p class="small muted">Every span is delivered to both processors the moment it ends. Langfuse export is batched; the fixture flushes it at the end of each agent run, and the worker shuts tracing down when it exits so no spans are lost.</p>
+<h3>Step by step</h3>
+<ol class="small">
+  <li><b>Test starts.</b> The worker fixture has already started tracing once for this worker process. The spec calls <code>agentRun({ task, skillPath, llm, model, tools })</code>.</li>
+  <li><b>Trace root.</b> <code>runAgent</code> opens the <code>agent.run</code> span and attaches trace-level attributes: session = <code>OBS_RUN_ID</code>, trace name = test title, tags, and the test id, file, project, retry and worker index. All child spans inherit them.</li>
+  <li><b>Skill loaded.</b> <code>loadSkill()</code> reads the <code>SKILL.md</code> inside a <code>skill.load</code> span, recording path, version, sha256 and git commit. From now on every span also carries <code>skill</code>, <code>skillVersion</code> and <code>skillSha256</code>.</li>
+  <li><b>Context assembled.</b> <code>[system prompt, SKILL.md body, user task]</code>. The skill message carries an internal tag (never sent to the model) so its tokens can be attributed.</li>
+  <li><b>Model call.</b> The wrapped client opens a <i>generation</i>, records the full request and a breakdown of its parts, calls the provider, then records the response and the provider-reported usage. It also adds the call to the run's ledger.</li>
+  <li><b>Tool calls.</b> For each tool call in the response, a <code>tool.&lt;name&gt;</code> span records arguments, result and duration. If the tool calls the model, that call becomes a child generation and is counted against the tool. The result is appended to the context.</li>
+  <li><b>Repeat</b> steps 5–6 until the model answers without tool calls (or <code>maxSteps</code> is reached).</li>
+  <li><b>Summary.</b> The ledger's totals by skill and tool are written onto the root span and returned in <code>result.usage</code>.</li>
+  <li><b>Reports.</b> The fixture flushes tracing, takes this trace's spans from the local collector, renders the report, attaches <code>agent-report.md</code>, <code>agent-usage.json</code> and <code>agent-spans.jsonl</code> to the test, and writes the same files to <code>reports/&lt;run-id&gt;/</code>. This also happens when the run fails.</li>
+  <li><b>End of run.</b> The global teardown aggregates all <code>usage.json</code> files into <code>summary.md</code>.</li>
+</ol>
+
+<!-- ============================ 5 ============================ -->
+<h2>5. Where the code is instrumented (7 points)</h2>
+<p>All paths are relative to <code>observability/</code>. Line numbers refer to the current version of the files.</p>
+
+<div class="step"><div class="num">1</div><div>
+<h4>Start tracing once per process: <code>src/instrumentation.ts</code> · <code>initTracing()</code> (line 35)</h4>
+<p>Creates a private OpenTelemetry tracer provider with the Langfuse exporter (only if keys are set) and any extra processors, such as the local collector. Registers the async context manager. Returns <code>flush()</code> and <code>shutdown()</code>.</p>
+<pre>const provider = new NodeTracerProvider({
+  spanProcessors: [...processors, ...(options.extraProcessors ?? [])],   <span class="c">// Langfuse + local collector</span>
+});
+setLangfuseTracerProvider(provider);
+<span class="c">// Without a context manager every span would become its own trace.</span>
+context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());</pre>
+<p class="small">The Langfuse processor is given a <code>mask</code> that runs every exported value through the redactor as a second line of defence.</p>
+</div></div>
+
+<div class="step"><div class="num">2</div><div>
+<h4>Trace root and correlation: <code>src/agent.ts</code> · <code>runAgent()</code> (line 57)</h4>
+<pre>return propagateAttributes({ traceName, sessionId, tags, metadata: { runId, testId, testTitle, file, project, retry, workerIndex } },
+  () => startActiveObservation('agent.run', (root) => …, { asType: 'agent' }));</pre>
+<p class="small">After the skill is loaded, a second <code>propagateAttributes</code> adds <code>skill</code>, <code>skillVersion</code> and <code>skillSha256</code> to every later span.</p>
+</div></div>
+
+<div class="step"><div class="num">3</div><div>
+<h4>Which skill went into the context: <code>src/skill.ts</code> · <code>loadSkill()</code> (line 65)</h4>
+<p>Reads the file, parses the frontmatter and computes a sha256 hash. The version is the frontmatter <code>version</code> (or <code>metadata.version</code>) if present, otherwise the first 12 hex characters of the hash. It also records <code>git log -1</code> for the file and the estimated token count. <code>skillMessage()</code> (line 104) builds the system message that injects the skill and tags it for attribution.</p>
+</div></div>
+
+<div class="step"><div class="num">4</div><div>
+<h4>The model boundary, the key point: <code>src/llm.ts</code> · <code>withLangfuseGeneration()</code> (line 27)</h4>
+<p>Wraps any client that implements <code>LlmClient.complete(request)</code>. Each call becomes one generation:</p>
+<pre><span class="c">// before the call: record the complete, assembled context</span>
+generation.update({ model, modelParameters, input: capture(policy, { messages, tools }) });
+response = await inner.complete(request);
+
+<span class="c">// after the call: provider usage, cost, and the breakdown of the context window</span>
+const cost = priceCall(model, usage, run?.pricing);   <span class="c">// price-table models only</span>
+calibrate(inputSegments, usage.inputTokens);          <span class="c">// split reported total by part</span>
+generation.update({
+  output,
+  usageDetails: { input, output, total, input_cached_tokens, output_reasoning_tokens },
+  costDetails,                                        <span class="c">// only when `cost` is set</span>
+  metadata: { contextWindow: { segments, calibrationFactor }, outputBreakdown, localCost },
+});
+run?.ledger.record({ model, usage, costUsd, input: inputSegments, output: outputSegments, insideTool });</pre>
+<p class="small">The same wrapper is used for the agent loop and for tools (<code>ctx.llm</code>), so nested calls are captured without extra code.</p>
+</div></div>
+
+<div class="step"><div class="num">5</div><div>
+<h4>Tool calls: <code>src/tools.ts</code> · <code>executeToolCall()</code> (line 33)</h4>
+<pre>startActiveObservation(`tool.${call.name}`, async (span) => {
+  span.update({ input: capture(policy, call.arguments), metadata: { toolCallId, step, skill } });
+  content = await withTool(call.name, () => tool.execute(call.arguments, ctx));   <span class="c">// marks nested model calls</span>
+  span.update({ output, metadata: { durationMs, resultChars, resultTokensEstimated, truncated } });
+}, { asType: 'tool' });</pre>
+<p class="small">Errors (an unknown tool, a disallowed command, a path outside the skill folder) become <code>ERROR</code> spans and are returned to the model as text so it can recover. Results longer than 20,000 characters are truncated before they reach the model.</p>
+</div></div>
+
+<div class="step"><div class="num">6</div><div>
+<h4>Per-run totals and attribution: <code>src/ledger.ts</code> · <code>UsageLedger</code> (line 71) and <code>src/context.ts</code></h4>
+<p><code>analyzeRequest()</code> splits each request into segments (system, skill, tool definition, user, assistant, tool call, tool result). <code>calibrate()</code> scales the local token estimates so they add up exactly to the provider-reported total. The ledger sums everything into the <code>usage</code> object you see in <code>agent-usage.json</code>.</p>
+</div></div>
+
+<div class="step"><div class="num">7</div><div>
+<h4>Playwright integration: <code>src/playwright-fixture.ts</code>, <code>src/playwright-global-teardown.ts</code>, <code>playwright.config.ts</code></h4>
+<pre>export const test = base.extend({
+  localTraces: [async ({}, use) => use(new LocalTraceCollector()), { scope: 'worker' }],
+  tracing:     [async ({ localTraces }, use) => { const t = initTracing({ extraProcessors: [localTraces] }); await use(t); await t.shutdown(); },
+                { scope: 'worker', auto: true }],
+  agentRun: async ({ tracing, localTraces }, use, testInfo) => { … runAgent({ …, correlation: { testId, retry, … } }) …
+    <span class="c">// finally (also on failure):</span>
+    await testInfo.attach('agent-report.md',   { body: markdown, contentType: 'text/markdown' });
+    await testInfo.attach(<span class="h">'agent-usage.json'</span>,  { body: JSON.stringify(summary, null, 2), contentType: 'application/json' });
+    await testInfo.attach('agent-spans.jsonl', { body: toJsonl(spans), contentType: 'application/x-ndjson' });
+    await writeTraceReport(runDir, report, spans);   <span class="c">// reports/&lt;run-id&gt;/&lt;test&gt;/</span>
+  } });</pre>
+<p class="small">The config sets <code>OBS_RUN_ID</code> once (from <code>GITHUB_RUN_ID</code> in CI, otherwise a local timestamp) before the workers start, so every worker writes to the same run folder and Langfuse session.</p>
+</div></div>
+
+<!-- ============================ 6 ============================ -->
+<h2>6. How tokens are measured</h2>
+<h3>Two kinds of numbers</h3>
+<table>
+  <tr><th>Number</th><th>Source</th><th>Accuracy</th></tr>
+  <tr><td>Input, output, total, cached and reasoning tokens per call; run totals; a tool's own (nested) model calls</td><td>The provider's <code>usage</code> in each response</td><td><b>Exact</b>. These are the billed numbers.</td></tr>
+  <tr><td>Split of a call's input by part; tokens per skill; tokens per tool</td><td>Local tokenizer (<code>js-tiktoken</code>, <code>o200k_base</code>), scaled to the provider total</td><td><b>Estimate</b>. It always adds up exactly to the provider total.</td></tr>
+</table>
+<p>Providers report usage per request, not per skill or tool, so any per-part number has to be an attribution. We make it consistent with the billed number:</p>
+<ol class="small">
+  <li>Split the request into segments and count each one locally (<code>estimatedTokens</code>).</li>
+  <li>After the response, compute <code>factor = reportedInputTokens / sum(estimatedTokens)</code>. It is stored as <code>calibrationFactor</code>, so a large drift is visible.</li>
+  <li>Each segment gets <code>round(estimate × factor)</code>, and the last segment absorbs rounding so the parts sum <b>exactly</b> to the reported total.</li>
+</ol>
+<h3>Worked example: call #2 of the walkthrough run</h3>
+<table>
+  <tr><th>Part of the context</th><th class="n">Tokens</th><th>Why it is there</th></tr>
+  <tr><td>system prompt</td><td class="n">35</td><td>Base instructions</td></tr>
+  <tr><td>skill (<code>playwright-cli/SKILL.md</code>)</td><td class="n">2,698</td><td>Injected skill body</td></tr>
+  <tr><td>tool definitions (3 tools)</td><td class="n">188</td><td>Schemas offered on every call</td></tr>
+  <tr><td>user task</td><td class="n">19</td><td>The task text</td></tr>
+  <tr><td>assistant history</td><td class="n">42</td><td>Previous model text and tool-call arguments</td></tr>
+  <tr><td>tool results</td><td class="n">3,482</td><td>The guide read in step 1 plus the <code>open</code> result</td></tr>
+  <tr><th>= provider-reported input tokens</th><th class="n">6,464</th><th></th></tr>
+</table>
+<div class="callout warn"><b>Rules for reading the numbers</b>
+• Don't add per-skill and per-tool figures together. They overlap: a guide read by <code>read_skill_guide</code> counts under both the skill and the tool.<br/>
+• Nested model calls are already included in the run totals.<br/>
+• <code>result 1st</code> counts a tool result once; <code>result all</code> includes every later request that re-sent it as history. The difference is the cost of keeping it in the conversation.<br/>
+• The tokenizer is exact for current OpenAI models and an approximation for others; the calibration corrects the total, not the proportions.</div>
+
+<!-- ============================ 7 ============================ -->
+<h2>7. How cost is measured</h2>
+<p>Cost is computed as <code>input × input price + output × output price</code> (with an optional discounted rate for cached input), using prices in USD per million tokens. There are three sources, and each call gets exactly one:</p>
+<table>
+  <tr><th>Model</th><th>Who prices it</th><th>Sent to Langfuse?</th><th>In <code>agent-usage.json</code>?</th></tr>
+  <tr><td>Known to Langfuse (e.g. <code>gpt-4.1-mini</code>)</td><td>Langfuse, from its model price table</td><td>Usage only; Langfuse computes the cost</td><td>Yes, via <code>REFERENCE_PRICES</code> in <code>src/pricing.ts</code> (local estimate)</td></tr>
+  <tr><td>Listed in your price table (<code>runAgent({ pricing })</code>; default: <code>scripted-*</code>)</td><td>Our code</td><td>Yes, as <code>costDetails</code>, which Langfuse uses as-is</td><td>Yes</td></tr>
+  <tr><td>Unknown to both</td><td>Nobody</td><td>No cost</td><td>Counted in <code>unpricedCalls</code></td></tr>
+</table>
+<h3>Worked example: call #4 at the demo rates ($0.40 in / $1.60 out per 1M)</h3>
+<pre>input  6,551 tokens × $0.40 / 1,000,000 = $0.0026204
+output    21 tokens × $1.60 / 1,000,000 = $0.0000336
+total                                   = $0.0026540   ← matches the call's cost in Langfuse and in agent-report.md</pre>
+<div class="callout"><b>Notes</b>
+• The demo rates for <code>scripted-*</code> are <b>illustrative</b> (gpt-4.1-mini-like) so the offline demo shows a cost. They are not real spend.<br/>
+• Reference prices charge cached input at the full input rate, so the local estimate can be slightly high when prompt caching applies. Langfuse's own number is authoritative for known models.<br/>
+• Keep <code>REFERENCE_PRICES</code> up to date when list prices change.</div>
+
+<!-- ============================ 8 ============================ -->
+<h2>8. <code>agent-usage.json</code>, field by field</h2>
+<p>Produced for every agent run, attached to the test in the HTML report, and written to <code>reports/&lt;run-id&gt;/&lt;test&gt;/usage.json</code>. Real output of the walkthrough run (tool details shortened):</p>
+<pre>{
+  "title": "offline (scripted model, dry-run CLI) > opens the search dialog",
+  "traceId": "111821c58275708100e4e11f254316ae",
+  "status": "ok",
+  "durationMs": 426,
+  "skill": "playwright-cli",
+  "skillVersion": "ebaebe6661d8",
+  "models": ["scripted-model"],
+  "usage": {
+    "llmCalls": 5,
+    "inputTokens": 22706,  "outputTokens": 151,  "totalTokens": 22857,  "cachedInputTokens": 0,
+    "costUsd": 0.009324,   "unpricedCalls": 0,
+    "attribution": "totals are provider-reported; per-skill/tool figures are tokenizer estimates scaled to those totals",
+    "inputByKind": { "tool_definition": 752, "system": 139, "skill": 10810, "user": 77,
+                     "assistant_text": 39, "tool_call": 124, "tool_result": 10512 },
+    "bySkill": { "playwright-cli": { "firstRequestTokens": 2690, "billedInputTokens": 20579, "requestsIncluded": 4 } },
+    "byTool": {
+      "read_skill_guide":        { "calls": 1, "definitionTokensBilled": 212, "argumentTokens": 20,
+                                   "resultTokensFirstSent": 3246, "resultTokensBilled": 9769,
+                                   "nestedLlm": { "calls": 0, … "totalTokens": 0 },   "attributedTokens": 10001 },
+      "playwright_cli":          { "calls": 2, … "attributedTokens": 1039 },
+      "summarize_page_snapshot": { "calls": 1, … "nestedLlm": { "calls": 1, "inputTokens": 253, "outputTokens": 13, "totalTokens": 266 },
+                                   "attributedTokens": 587 }
+    }
+  }
+}</pre>
+<table class="kv">
+  <tr><th>Field</th><th>Meaning</th><th>Exact / estimate</th></tr>
+  <tr><td>title, traceId, status, durationMs</td><td>Test title (plus retry), trace id (search it in Langfuse), <code>ok</code>/<code>error</code>, wall time of the run</td><td>–</td></tr>
+  <tr><td>skill, skillVersion</td><td>Name from the frontmatter; version, or the content-hash prefix if there is none</td><td>–</td></tr>
+  <tr><td>models</td><td>Models actually used, as reported by the provider</td><td>–</td></tr>
+  <tr><td>usage.llmCalls</td><td>All model calls, including calls made inside tools</td><td>exact</td></tr>
+  <tr><td>usage.inputTokens / outputTokens / totalTokens / cachedInputTokens</td><td>Sum of the provider-reported usage of all calls</td><td>exact</td></tr>
+  <tr><td>usage.costUsd</td><td>Sum of per-call cost from the price table or the reference prices (Section 7)</td><td>computed</td></tr>
+  <tr><td>usage.unpricedCalls</td><td>Calls whose model has no known price</td><td>exact</td></tr>
+  <tr><td>usage.inputByKind</td><td>Input tokens of the agent-loop calls split by context part. Excludes calls inside tools, so it sums to <code>inputTokens</code> − nested input (22,706 − 253 = 22,453)</td><td>estimate</td></tr>
+  <tr><td>bySkill.&lt;s&gt;.firstRequestTokens</td><td>Size of the skill in the first request</td><td>estimate</td></tr>
+  <tr><td>bySkill.&lt;s&gt;.billedInputTokens</td><td>Skill tokens over all requests that carried it, plus guide content read from the skill (10,810 + 9,769 = 20,579)</td><td>estimate</td></tr>
+  <tr><td>bySkill.&lt;s&gt;.requestsIncluded</td><td>Number of requests that carried the skill</td><td>exact</td></tr>
+  <tr><td>byTool.&lt;t&gt;.calls</td><td>Times the model called the tool</td><td>exact</td></tr>
+  <tr><td>byTool.&lt;t&gt;.definitionTokensBilled</td><td>The tool's schema, summed over every request that offered it</td><td>estimate</td></tr>
+  <tr><td>byTool.&lt;t&gt;.argumentTokens</td><td>Output tokens the model spent writing the call arguments</td><td>estimate</td></tr>
+  <tr><td>byTool.&lt;t&gt;.resultTokensFirstSent / resultTokensBilled</td><td>The result counted once / counted in every request that carried it</td><td>estimate</td></tr>
+  <tr><td>byTool.&lt;t&gt;.nestedLlm</td><td>Real usage of model calls made inside the tool</td><td>exact</td></tr>
+  <tr><td>byTool.&lt;t&gt;.attributedTokens</td><td>definition + arguments + results (all) + nested. Components don't overlap within a tool</td><td>estimate</td></tr>
+</table>
+
+<!-- ============================ 9 ============================ -->
+<h2>9. Walkthrough: one run under <code>playwright-cli/SKILL.md</code></h2>
+<p><b>Task:</b> <i>"Open https://playwright.dev and open the search dialog. Report the ref you clicked."</i> The agent has three tools:</p>
+<table>
+  <tr><th>Tool</th><th>What it does</th><th>Own model tokens?</th></tr>
+  <tr><td><code>playwright_cli</code></td><td>Runs one allow-listed <code>playwright-cli</code> command, spawned without a shell. <code>run-code</code>/<code>eval</code> are off by default, following the skill's security guidance</td><td>No</td></tr>
+  <tr><td><code>read_skill_guide</code></td><td>Reads a guide from the skill folder (e.g. <code>core-commands.md</code>); paths outside the folder are rejected</td><td>No, but a large result is re-sent on later calls</td></tr>
+  <tr><td><code>summarize_page_snapshot</code></td><td>Takes a snapshot and has a small model extract the relevant refs</td><td><b>Yes</b>, one nested call</td></tr>
+</table>
+<h3>Timeline (from <code>agent-report.md</code>)</h3>
+<pre>agent.run
+├─ skill.load                                  playwright-cli@ebaebe6661d8
+├─ llm.call #1  2,995 tok  $0.001275           model reads the skill, decides to read a guide and open the site
+├─ tool.read_skill_guide  {"guide":"core-commands.md"}
+├─ tool.playwright_cli    {"args":["open","https://playwright.dev"]}
+├─ llm.call #2  6,490 tok  $0.002627           context now includes the guide (3,246 tok) and the page
+├─ tool.summarize_page_snapshot  {"focus":"search button"}
+│  └─ llm.call (inside summarize_page_snapshot)  266 tok  $0.000122
+├─ llm.call #3  6,534 tok  $0.002646
+├─ tool.playwright_cli    {"args":["click","e7"]}
+└─ llm.call #4  6,572 tok  $0.002654           final answer</pre>
+<h3>What the numbers tell us</h3>
+<ul>
+  <li><b>The skill costs 2,690 tokens once, but 10,810 over the run</b>, because it is carried in all 4 agent-loop requests. Shorter skills save on every call, not just once.</li>
+  <li><b><code>read_skill_guide</code> is the most expensive tool (10,001 tokens)</b>: a 3,246-token guide, re-sent as history on 3 more requests (9,769). Loading a large guide early drives the cost.</li>
+  <li><b><code>playwright_cli</code> spends nothing of its own.</b> Its 1,039 tokens are its schema, the arguments the model wrote, and its results carried in later requests.</li>
+  <li><b><code>summarize_page_snapshot</code> spent 266 tokens in its own call</b> but kept the raw snapshot out of the main context (its result is 12 tokens). That is a deliberate trade-off you can now measure.</li>
+  <li><b>Context grows with history</b>: 2,931 → 6,464 → 6,507 → 6,551 input tokens.</li>
+</ul>
+
+<!-- ============================ 10 ============================ -->
+<h2>10. Where to see it</h2>
+<h3>A. Playwright HTML report</h3>
+<pre>cd observability
+npm run e2e                  <span class="c"># = playwright test; runs examples/*.spec.ts (live specs are skipped unless OBS_LIVE=1)</span>
+npx playwright show-report   <span class="c"># opens the report in the browser</span></pre>
+<p>Open a test → <b>Attachments</b>:</p>
+<table>
+  <tr><th>Attachment</th><th>Content</th></tr>
+  <tr><td><code>agent-report.md</code></td><td>Shown inline: status, skill, model, totals, context window per call, tokens by tool and skill, timeline</td></tr>
+  <tr><td><code>agent-usage.json</code></td><td>The numbers as JSON (Section 8)</td></tr>
+  <tr><td><code>agent-spans.jsonl</code></td><td>Download. Every span with the full (redacted) request, response, tool I/O, usage and cost</td></tr>
+</table>
+<p><b>Annotations</b> show <code>langfuse-trace</code> (the trace id) and <code>agent-report</code> (the file path on disk).</p>
+<h3>B. Local files (git-ignored)</h3>
+<pre>observability/reports/local-20261211-170511/
+├─ summary.md                      <span class="c"># all agent runs of this test run, most expensive first (written by the global teardown)</span>
+└─ offline-…-opens-the-search-dialog-111821c5/
+   ├─ report.md                    <span class="c"># same as the agent-report.md attachment</span>
+   ├─ usage.json                   <span class="c"># same as agent-usage.json</span>
+   └─ spans.jsonl                  <span class="c"># same as agent-spans.jsonl</span></pre>
+<p class="small">Open <code>summary.md</code> in VS Code and press <code>Ctrl+Shift+V</code> for a formatted view. Upload <code>playwright-report/</code> and <code>reports/</code> as CI artifacts to keep them per run. You can also query runs from the terminal, for example in PowerShell:</p>
+<pre>Get-Content reports\&lt;run&gt;\&lt;test&gt;\spans.jsonl | ConvertFrom-Json | Where-Object type -eq generation |
+  Select-Object name, model, @{n='in';e={$_.usage.input}}, @{n='out';e={$_.usage.output}}</pre>
+<h3>C. Langfuse</h3>
+<ul class="small">
+  <li><b>Tracing</b> → filter <i>Is Root Observation = true</i>, or <b>Sessions</b> → the run id: one trace per agent run.</li>
+  <li>Open <code>llm.call #N</code>: <b>Input</b> is the full context window; usage and cost are in the header; <b>Metadata → contextWindow.segments</b> is the breakdown.</li>
+  <li><code>agent.run</code> → <b>Metadata → usage</b> is the same object as <code>agent-usage.json</code>'s <code>usage</code>.</li>
+  <li>Filter by tags, trace name, or metadata (<code>skill</code>, <code>testId</code>, <code>retry</code>); build dashboards of tokens and cost by skill over time.</li>
+  <li>Failed calls (e.g. an OpenAI 429) appear as <code>ERROR</code> observations with the provider message.</li>
+</ul>
+
+<!-- ============================ 11 ============================ -->
+<h2>11. Privacy and safety</h2>
+<p>Prompts, page snapshots, screenshots and tool output can contain secrets and personal data. The controls built in:</p>
+<table>
+  <tr><th>Control</th><th>Where</th><th>Effect</th></tr>
+  <tr><td>Redaction</td><td><code>src/redact.ts</code>, applied before anything is recorded, again in the Langfuse <code>mask</code>, and in the local collector</td><td>Bearer tokens, API keys (OpenAI, GitHub, AWS, Langfuse), JWTs, <code>password=</code>/<code>token=</code> values and email addresses become <code>[REDACTED]</code>; <code>data:</code> screenshots become a placeholder</td></tr>
+  <tr><td>Metadata-only mode</td><td><code>OBSERVABILITY_CAPTURE=metadata-only</code></td><td>No prompt or response content at all; tokens, sizes and timings remain</td></tr>
+  <tr><td>Size limits</td><td>Capture policy (200,000 chars) and tool results (20,000 chars)</td><td>Bounded spans and context</td></tr>
+  <tr><td>Secrets</td><td><code>.env</code> (git-ignored), CI secrets</td><td>Keys never in code; <code>reports/</code> is git-ignored too</td></tr>
+  <tr><td>Tool safety</td><td><code>playwright-cli</code> without a shell; command allow-list; guide paths confined to the skill folder</td><td>Model output cannot run arbitrary commands</td></tr>
+</table>
+<div class="callout warn"><b>Important</b>Redaction is pattern-based and not a guarantee. Decide retention and access in Langfuse before enabling full capture on real data. The model still receives the original content; only the recorded trace is redacted. Only run agents against applications you are authorized to test.</div>
+
+<!-- ============================ 12 ============================ -->
+<h2>12. Adopting this in another Playwright TypeScript project</h2>
+<div class="callout"><b>First check: does your project call an LLM?</b>
+This measures <b>LLM usage by an agent</b>. Plain Playwright tests (no model calls) consume no tokens, so there is nothing to measure.<br/>
+• <b>Your own TypeScript code calls the model</b> (AI-driven tests, test generation, self-healing, LLM-based assertions): this approach applies directly. Follow the steps below.<br/>
+• <b>An external coding agent runs the skills</b> (e.g. Copilot, Claude Code, or Playwright Test Agents driven by one of them): you can't wrap its model client. Use that agent's own telemetry or OpenTelemetry export instead. Hook-based integrations often can't see the fully assembled context.<br/>
+• <b>You already have your own agent loop</b>: you don't need <code>runAgent</code>. Wrap your client with <code>withLangfuseGeneration()</code>, run tool calls through <code>executeToolCall()</code>, and run the loop inside <code>runWith({ ledger, capture, counter }, …)</code> and an <code>agent.run</code> observation. Copying the structure of <code>src/agent.ts</code> is the quickest path.</div>
+
+<table>
+  <tr><th>You write</th><th>You reuse unchanged</th></tr>
+  <tr><td>An <code>LlmClient</code> adapter (only if not OpenAI); your tools; the specs; prices for your models</td><td>Tracing setup, context capture and segmentation, calibration, ledger, pricing logic, redaction, fixture, attachments, local reports, Langfuse export</td></tr>
+</table>
+
+<div class="step"><div class="num">1</div><div><h4>Install the dependencies</h4>
+<pre>npm i @langfuse/tracing @langfuse/otel @langfuse/core @opentelemetry/api @opentelemetry/core \
+      @opentelemetry/sdk-trace-base @opentelemetry/sdk-trace-node @opentelemetry/context-async-hooks \
+      "@opentelemetry/exporter-trace-otlp-http@>=0.202.0 &lt;0.300.0" "@opentelemetry/otlp-exporter-base@>=0.202.0 &lt;0.300.0" \
+      js-tiktoken
+npm i openai            <span class="c"># only if you use the provided OpenAI adapter</span></pre>
+<p class="small">Requires Node 20.12+ (for <code>process.loadEnvFile</code>). <code>--use-system-ca</code> needs a recent Node (22.15+ / 23.8+); on older versions use <code>NODE_EXTRA_CA_CERTS</code>. The OTLP packages are pinned below 0.300 because that is the range <code>@langfuse/otel</code> 6.x supports.</p></div></div>
+
+<div class="step"><div class="num">2</div><div><h4>Bring the instrumentation code</h4>
+<p>Copy <code>observability/src/</code> into your project (e.g. <code>tests/observability/</code>), or publish it as an internal package. Required: <code>agent.ts, context.ts, instrumentation.ts, ledger.ts, llm.ts, local-report.ts, pricing.ts, redact.ts, run-context.ts, skill.ts, tokens.ts, tools.ts, types.ts, playwright-fixture.ts, playwright-global-teardown.ts</code>. Optional: <code>openai-client.ts</code> (OpenAI/Azure OpenAI), <code>playwright-cli-tools.ts</code> (the <code>playwright-cli</code> tools), <code>scripted-llm.ts</code> (offline tests).</p></div></div>
+
+<div class="step"><div class="num">3</div><div><h4>Route model calls through <code>LlmClient</code></h4>
+<p>OpenAI works out of the box with <code>await createOpenAiClient()</code>, and Azure OpenAI by passing an <code>AzureOpenAI</code> instance to it. For another provider, implement one method and map its usage fields:</p>
+<pre><span class="k">const</span> myClient: LlmClient = {
+  <span class="k">async</span> complete(req) {
+    <span class="k">const</span> r = <span class="k">await</span> provider.chat({ model: req.model, messages: toProvider(req.messages), tools: req.tools });
+    <span class="k">return</span> {
+      message: fromProvider(r),                         <span class="c">// { role:'assistant', content, toolCalls }</span>
+      finishReason: r.stopReason, model: r.model,
+      usage: { inputTokens: r.usage.input_tokens, outputTokens: r.usage.output_tokens,
+               totalTokens: r.usage.input_tokens + r.usage.output_tokens,
+               cachedInputTokens: r.usage.cache_read_input_tokens },   <span class="c">// use your provider's field names</span>
+    };
+  },
+};</pre>
+<p class="small">Don't also wrap the same client with a Langfuse provider integration (e.g. <code>@langfuse/openai</code>), or every call is counted twice.</p></div></div>
+
+<div class="step"><div class="num">4</div><div><h4>Define your tools</h4>
+<pre><span class="k">const</span> myTool: Tool = {
+  definition: { name: <span class="s">'get_order'</span>, description: <span class="s">'…'</span>, parameters: { type: <span class="s">'object'</span>, properties: { id: { type: <span class="s">'string'</span> } } } },
+  <span class="k">async</span> execute(args, ctx) {
+    <span class="c">// ctx.llm is the traced client: a model call made here is attributed to this tool automatically</span>
+    <span class="k">return</span> JSON.stringify(<span class="k">await</span> api.getOrder(String(args.id)));
+  },
+};</pre>
+<p class="small">Use <code>skillGuideTool(skill)</code> for "read a guide from the skill folder", and set <code>resultIsSkillContent: true</code> on any tool whose output is skill content.</p></div></div>
+
+<div class="step"><div class="num">5</div><div><h4>Wire up <code>playwright.config.ts</code></h4>
+<pre><span class="c">// `here` = this config's folder, `stamp()` = local timestamp; see observability/playwright.config.ts</span>
+<span class="k">if</span> (existsSync(join(here, <span class="s">'.env'</span>))) process.loadEnvFile(join(here, <span class="s">'.env'</span>));
+process.env.OBS_RUN_ID ??= process.env.GITHUB_RUN_ID ?? `local-${stamp()}`;     <span class="c">// one id for all workers</span>
+process.env.OBS_REPORT_DIR ??= join(here, <span class="s">'reports'</span>);
+<span class="k">export default</span> defineConfig({
+  reporter: [[<span class="s">'list'</span>], [<span class="s">'html'</span>, { open: <span class="s">'never'</span> }]],
+  globalTeardown: <span class="s">'./tests/observability/playwright-global-teardown.ts'</span>,
+  <span class="c">// …your existing settings</span>
+});</pre>
+<p class="small">Copy the small <code>NODE_OPTIONS=--use-system-ca</code> block from our config if your network intercepts TLS.</p></div></div>
+
+<div class="step"><div class="num">6</div><div><h4>Use the fixture in specs, with a token budget</h4>
+<pre><span class="c">// instead of: import { test, expect } from '@playwright/test'</span>
+<span class="k">import</span> { test, expect } <span class="k">from</span> <span class="s">'./observability/playwright-fixture'</span>;
+
+test(<span class="s">'agent completes checkout'</span>, <span class="k">async</span> ({ agentRun }) => {
+  <span class="k">const</span> result = <span class="k">await</span> agentRun({
+    task,
+    skillPath: <span class="s">'skills/checkout/SKILL.md'</span>,
+    llm: myClient,
+    model: <span class="s">'gpt-4.1-mini'</span>,
+    tools: (skill) => [skillGuideTool(skill), myTool],
+  });
+  expect(result.stopReason).toBe(<span class="s">'completed'</span>);
+  <span class="c">// token budget: fails the test if the skill gets more expensive</span>
+  expect(result.usage.totalTokens).toBeLessThan(50_000);
+});</pre>
+<p class="small">Set budgets about 25–50% above the observed totals of a few real runs; live model runs vary.</p></div></div>
+
+<div class="step"><div class="num">7</div><div><h4>Secrets, CI and artifacts</h4>
+<pre><span class="c"># GitHub Actions (pin actions to commit SHAs)</span>
+- run: npx playwright test
+  env:
+    LANGFUSE_PUBLIC_KEY: ${{ secrets.LANGFUSE_PUBLIC_KEY }}
+    LANGFUSE_SECRET_KEY: ${{ secrets.LANGFUSE_SECRET_KEY }}
+    LANGFUSE_BASE_URL:   https://cloud.langfuse.com
+    OPENAI_API_KEY:      ${{ secrets.OPENAI_API_KEY }}
+- uses: actions/upload-artifact@&lt;commit-sha&gt;   <span class="c"># v4</span>
+  if: always()
+  with:
+    name: agent-reports
+    path: |
+      playwright-report/
+      reports/</pre>
+<p class="small">Without Langfuse keys everything still works: attachments and local files are produced, and nothing is exported.</p></div></div>
+
+<div class="step"><div class="num">8</div><div><h4>Prices and verification</h4>
+<p>Add your models to <code>REFERENCE_PRICES</code> (local estimate) or pass <code>pricing</code> to <code>runAgent</code> (sent to Langfuse too). Then check:</p>
+<ul class="small">
+  <li>☐ <code>npx playwright show-report</code>: the test has <code>agent-report.md</code>, <code>agent-usage.json</code> and <code>agent-spans.jsonl</code></li>
+  <li>☐ <code>reports/&lt;run-id&gt;/summary.md</code> lists every agent test</li>
+  <li>☐ Per call, the context parts add up to the reported <code>in</code> tokens</li>
+  <li>☐ In Langfuse, the trace is a tree (not separate traces) under one session per run</li>
+  <li>☐ <code>unpricedCalls</code> is 0, or you know which models are missing</li>
+  <li>☐ No secrets in <code>agent-spans.jsonl</code> (search for your test credentials)</li>
+</ul></div></div>
+
+<!-- ============================ 13 ============================ -->
+<h2>13. Limitations and FAQ</h2>
+<table>
+  <tr><th>Question</th><th>Answer</th></tr>
+  <tr><td>Is the context exactly what the model saw?</td><td>It is exactly what our code sent to the provider. It cannot include provider-side hidden instructions or processing.</td></tr>
+  <tr><td>Are per-tool and per-skill tokens exact?</td><td>No. Providers report per request only. The splits are calibrated estimates that always sum to the exact total.</td></tr>
+  <tr><td>Why is cost empty in Langfuse?</td><td>The model is unknown to Langfuse (add it to the price table), or the call failed before returning usage (e.g. 429).</td></tr>
+  <tr><td>Why is <code>usage.costUsd</code> 0?</td><td>No calls succeeded, or the models are in <code>unpricedCalls</code>.</td></tr>
+  <tr><td>Does it slow tests down?</td><td>Loading the skill takes a few hundred ms once per run (hash, git lookup, tokenizer start-up; about 370 ms here). Recording each call takes milliseconds. Export is batched in the background, with one flush per agent run.</td></tr>
+  <tr><td>Does a failed run still produce a report?</td><td>Yes. The status is <code>error</code> with the failing span and message, plus whatever was spent before the failure.</td></tr>
+  <tr><td>Does prompt caching change cost?</td><td>Cached tokens are recorded (<code>input_cached_tokens</code>); the price table supports a cached rate. The token splits don't model cache discounts.</td></tr>
+  <tr><td>Can I use it without Langfuse?</td><td>Yes. Without keys, only the HTML-report attachments and local files are produced.</td></tr>
+  <tr><td>Can I self-host?</td><td>Yes. Point <code>LANGFUSE_BASE_URL</code> at a self-hosted Langfuse; no code changes.</td></tr>
+</table>
+
+<!-- ============================ 14 ============================ -->
+<h2>14. Appendix</h2>
+<h3>Commands (run inside <code>observability/</code>)</h3>
+<table>
+  <tr><th>Command</th><th>What it does</th></tr>
+  <tr><td><code>npm run e2e</code></td><td><code>playwright test</code>: runs <code>examples/*.spec.ts</code>; writes the HTML report and <code>reports/&lt;run-id&gt;/</code></td></tr>
+  <tr><td><code>npx playwright show-report</code></td><td>Opens the HTML report</td></tr>
+  <tr><td><code>$env:OBS_LIVE="1"; npm run e2e</code></td><td>Also runs the live specs (real model and browser; needs <code>OPENAI_API_KEY</code> with credit)</td></tr>
+  <tr><td><code>npm run demo</code> / <code>npm run demo:live</code></td><td>One agent run outside Playwright Test; prints the report, writes <code>reports/local-demo/</code></td></tr>
+  <tr><td><code>npm test</code></td><td>Unit tests (Node test runner): spans, reconciliation, redaction, pricing, local report, Langfuse payload</td></tr>
+  <tr><td><code>npm run docs:pdf</code></td><td>Regenerates this PDF from <code>docs/guide.html</code></td></tr>
+</table>
+<h3>Environment variables</h3>
+<table class="kv">
+  <tr><th>Variable</th><th>Purpose</th></tr>
+  <tr><td>LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY / LANGFUSE_BASE_URL</td><td>Langfuse export (optional)</td></tr>
+  <tr><td>OPENAI_API_KEY, OPENAI_MODEL</td><td>Live model (default <code>gpt-4.1-mini</code>)</td></tr>
+  <tr><td>OBS_LIVE=1</td><td>Enables the live specs</td></tr>
+  <tr><td>OBS_RUN_ID</td><td>Run id: Langfuse session and report folder (default: CI run id or a local timestamp)</td></tr>
+  <tr><td>OBS_REPORT_DIR</td><td>Report root (default <code>observability/reports</code>); <code>off</code> disables files</td></tr>
+  <tr><td>OBSERVABILITY_CAPTURE=metadata-only</td><td>Record no prompt or response content</td></tr>
+  <tr><td>NODE_USE_SYSTEM_CA=1</td><td>Trust OS certificates behind a TLS-intercepting proxy</td></tr>
+  <tr><td>PLAYWRIGHT_CLI_BIN</td><td>Custom path to <code>playwright-cli</code></td></tr>
+  <tr><td>SKILLS_DIR</td><td>Folder with the skill packs for the examples (default <code>observability/skills</code>)</td></tr>
+</table>
+<h3>File map</h3>
+<table class="kv">
+  <tr><td>src/instrumentation.ts</td><td>Tracer provider, Langfuse processor, context manager, flush/shutdown</td></tr>
+  <tr><td>src/agent.ts</td><td>Agent loop, <code>agent.run</code> root span, trace attributes</td></tr>
+  <tr><td>src/skill.ts</td><td><code>skill.load</code> span, frontmatter, hash, skill message, guide tool</td></tr>
+  <tr><td>src/llm.ts</td><td>Generation per model call: full context, usage, cost, breakdown</td></tr>
+  <tr><td>src/context.ts</td><td>Splits requests and responses into segments; calibration</td></tr>
+  <tr><td>src/tools.ts</td><td>Tool spans, nested-call attribution, error handling</td></tr>
+  <tr><td>src/ledger.ts</td><td>Per-run totals by kind, skill and tool (<code>usage</code>)</td></tr>
+  <tr><td>src/pricing.ts</td><td>Price table (sent to Langfuse) and reference prices (local)</td></tr>
+  <tr><td>src/redact.ts</td><td>Redaction and capture policy</td></tr>
+  <tr><td>src/local-report.ts</td><td>Local collector; <code>report.md</code>, <code>usage.json</code>, <code>spans.jsonl</code>, <code>summary.md</code></td></tr>
+  <tr><td>src/playwright-fixture.ts</td><td><code>agentRun</code> fixture, attachments, correlation</td></tr>
+  <tr><td>src/playwright-global-teardown.ts</td><td>Writes <code>summary.md</code> after all workers finish</td></tr>
+  <tr><td>src/openai-client.ts, src/playwright-cli-tools.ts, src/scripted-llm.ts</td><td>OpenAI adapter; <code>playwright-cli</code> tools; offline scripted model</td></tr>
+  <tr><td>examples/, test/</td><td>Example specs and demo; unit tests</td></tr>
+  <tr><td>skills/</td><td>Verbatim copies of the <code>playwright-cli</code> and <code>core</code> skill packs (MIT), so the folder is self-contained</td></tr>
+</table>
+
+<script>
+// Sequence diagram, drawn at render time.
+(function () {
+  const lanes = ['Playwright test\n(fixture)', 'runAgent\n(agent.run)', 'skill.load', 'LLM client\n(traced)', 'Tool\n(tool span)', 'Collectors\n(Langfuse + local)'];
+  const W = 700, laneW = W / lanes.length, x = (i) => laneW * i + laneW / 2, top = 56, gap = 24;
+  const msgs = [
+    [0, 1, 'agentRun({ task, skillPath, llm, tools })'],
+    [1, 1, 'open agent.run · session, test id, tags'],
+    [1, 2, 'loadSkill(SKILL.md)'],
+    [2, 1, 'body + version, sha256, tokens', true],
+    ['loop-start'],
+    [1, 3, 'complete(messages + tool definitions)'],
+    [3, 3, 'record full context · call provider'],
+    [3, 1, 'reply + usage → generation + ledger', true],
+    [1, 4, 'executeToolCall(args)'],
+    [4, 3, 'optional nested call (child generation)'],
+    [4, 1, 'result → appended to context', true],
+    ['loop-end'],
+    [1, 0, 'AgentResult · usage summary', true],
+    [0, 5, 'flush() · take(traceId)'],
+    [5, 0, 'agent-report.md · agent-usage.json · spans.jsonl', true],
+    [5, 5, 'export batch to Langfuse (if keys)'],
+  ];
+  let y = top + 20, rows = [], loopTop = 0, loopBottom = 0;
+  for (const m of msgs) {
+    if (m[0] === 'loop-start') { loopTop = y - 14; y += 12; continue; }
+    if (m[0] === 'loop-end') { loopBottom = y - 12; y += 6; continue; }
+    rows.push([m[0], m[1], m[2], Boolean(m[3]), y]); y += m[0] === m[1] ? gap + 6 : gap;
+  }
+  const H = y + 14;
+  let s = `<svg xmlns="http://www.w3.org/2000/svg" width="100%" viewBox="0 0 ${W} ${H}" style="font-size:9.5px">
+  <defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#1b1f24"/></marker>
+  <marker id="r" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#57606a"/></marker></defs>`;
+  lanes.forEach((l, i) => {
+    const parts = l.split('\n');
+    s += `<rect x="${x(i) - 52}" y="4" width="104" height="36" rx="6" fill="${i === 3 || i === 4 || i === 1 || i === 2 ? '#fbf8ff' : '#f6f8fa'}" stroke="${i >= 1 && i <= 4 ? '#6f42c1' : '#d0d7de'}" stroke-width="1.5"/>`;
+    parts.forEach((p, k) => (s += `<text x="${x(i)}" y="${parts.length === 1 ? 26 : 19 + k * 12}" text-anchor="middle" font-weight="${k === 0 ? 600 : 400}" font-size="${k === 0 ? 10 : 8.5}">${p}</text>`));
+    s += `<line x1="${x(i)}" y1="40" x2="${x(i)}" y2="${H - 4}" stroke="#d0d7de" stroke-dasharray="4 3"/>`;
+  });
+  s += `<rect x="${x(1) - 44}" y="${loopTop}" width="${x(4) - x(1) + 100}" height="${loopBottom - loopTop}" fill="none" stroke="#0969da" stroke-dasharray="5 3" rx="4"/>
+        <text x="${x(1) - 40}" y="${loopTop + 11}" fill="#0969da" font-weight="600">loop until no tool calls</text>`;
+  let n = 0;
+  for (const [a, b, label, ret, yy] of rows) {
+    n++;
+    if (a === b) {
+      // Self-call: loop to the right, or to the left on the last lane so the label stays on the page.
+      const left = a === lanes.length - 1;
+      s += left
+        ? `<path d="M${x(a)},${yy} h-28 v14 h26" fill="none" stroke="#1b1f24" marker-end="url(#a)"/>`
+        : `<path d="M${x(a)},${yy} h28 v14 h-26" fill="none" stroke="#1b1f24" marker-end="url(#a)"/>`;
+      s += left
+        ? `<text x="${x(a) - 34}" y="${yy + 10}" text-anchor="end">${n}. ${label}</text>`
+        : `<text x="${x(a) + 34}" y="${yy + 10}">${n}. ${label}</text>`;
+    } else {
+      const x1 = x(a) + (b > a ? 2 : -2), x2 = x(b) + (b > a ? -3 : 3);
+      s += `<line x1="${x1}" y1="${yy}" x2="${x2}" y2="${yy}" stroke="${ret ? '#57606a' : '#1b1f24'}" ${ret ? 'stroke-dasharray="5 3"' : ''} marker-end="url(#${ret ? 'r' : 'a'})"/>`;
+      const mid = (x(a) + x(b)) / 2;
+      s += `<text x="${mid}" y="${yy - 4}" text-anchor="middle" fill="${ret ? '#57606a' : '#1b1f24'}">${n}. ${label}</text>`;
+    }
+  }
+  s += '</svg>';
+  document.getElementById('seq').innerHTML = s;
+})();
+</script>
+</body>
+</html>
