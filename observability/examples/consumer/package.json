@@ -1,0 +1,14 @@
+{
+  "name": "playwright-observability-consumer-example",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.0",
+    "@types/node": "^22.0.0",
+    "playwright-skill-observability": "file:../..",
+    "typescript": "^5.9.0"
+  }
+}

@@ -47,7 +47,8 @@ export interface LlmUsage {
 
 export interface LlmResponse {
   message: ChatMessage;
-  usage: LlmUsage;
+  /** Omitted when the provider did not return token usage. */
+  usage?: LlmUsage;
   finishReason: string;
   /** Model actually served, when the provider reports it. */
   model?: string;

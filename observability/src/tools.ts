@@ -1,5 +1,5 @@
 import { startActiveObservation } from '@langfuse/tracing';
-import { capture } from './redact.js';
+import { capture, captureError, defaultCapturePolicy } from './redact.js';
 import { currentRun, withTool } from './run-context.js';
 import { estimateTokens } from './tokens.js';
 import type { LlmClient, ToolCall, ToolDefinition } from './types.js';
@@ -36,12 +36,12 @@ export function executeToolCall(
   ctx: ToolContext,
   meta: { step: number; skill?: string },
 ): Promise<ToolOutcome> {
-  const policy = currentRun()?.capture;
+  const policy = currentRun()?.capture ?? defaultCapturePolicy();
   return startActiveObservation(
     `tool.${call.name}`,
     async (span) => {
       span.update({
-        input: policy ? capture(policy, call.arguments) : call.arguments,
+        input: capture(policy, call.arguments),
         metadata: { toolCallId: call.id, step: meta.step, ...(meta.skill && { skill: meta.skill }) },
       });
       const startedAt = Date.now();
@@ -61,8 +61,8 @@ export function executeToolCall(
         content = `${content.slice(0, MAX_RESULT_CHARS)}\n…[truncated ${fullChars - MAX_RESULT_CHARS} chars]`;
       }
       span.update({
-        output: policy ? capture(policy, content) : content,
-        ...(isError && { level: 'ERROR' as const, statusMessage: content }),
+        output: capture(policy, content),
+        ...(isError && { level: 'ERROR' as const, statusMessage: captureError(policy, content) }),
         metadata: {
           durationMs: Date.now() - startedAt,
           resultChars: content.length,

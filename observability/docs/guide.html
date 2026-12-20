@@ -92,7 +92,7 @@
 <h2>1. Summary</h2>
 <p>Teams increasingly use LLM agents together with Playwright: an agent reads a <b>skill</b> (a <code>SKILL.md</code> guide), decides what to do, and drives the browser through tools. The cost and behaviour of these runs are invisible by default. Typical questions are:</p>
 <ul>
-  <li>What exactly did we send to the model on each call (the <b>complete context window</b>)?</li>
+  <li>What was sent to the model on each call? Full context capture is opt-in.</li>
   <li>How many tokens did each call use, and <b>what did it cost</b>?</li>
   <li>How much of that is the <b>skill</b> itself, and how much each <b>tool</b> adds (e.g. a large page snapshot)?</li>
   <li>Did a tool make its own model call, and how much did that use?</li>
@@ -156,7 +156,7 @@ Playwright test ──► agent runtime ──► <b>LLM client</b>  ◄── t
   <tr><th>Span name</th><th>Type</th><th>One per…</th><th>Records</th></tr>
   <tr><td><code>agent.run</code></td><td>agent</td><td>agent run (trace root)</td><td>task, final answer, status, run usage summary</td></tr>
   <tr><td><code>skill.load</code></td><td>span</td><td>skill loaded</td><td>path, version, sha256, git commit, size, estimated tokens</td></tr>
-  <tr><td><code>llm.call #N</code></td><td>generation</td><td>model call by the agent loop</td><td>full request (messages + tool definitions), response, model, token usage, cost, context breakdown</td></tr>
+  <tr><td><code>llm.call #N</code></td><td>generation</td><td>model call by the agent loop</td><td>model, token usage, cost, context breakdown; request and response content only with full capture</td></tr>
   <tr><td><code>tool.&lt;name&gt;</code></td><td>tool</td><td>tool call</td><td>arguments, result, duration, result size, errors</td></tr>
   <tr><td><code>llm.call (inside &lt;tool&gt;)</code></td><td>generation</td><td>model call made by a tool</td><td>same as above; a child of the tool span</td></tr>
 </table>
@@ -176,7 +176,7 @@ Playwright test ──► agent runtime ──► <b>LLM client</b>  ◄── t
   <li><b>Trace root.</b> <code>runAgent</code> opens the <code>agent.run</code> span and attaches trace-level attributes: session = <code>OBS_RUN_ID</code>, trace name = test title, tags, and the test id, file, project, retry and worker index. All child spans inherit them.</li>
   <li><b>Skill loaded.</b> <code>loadSkill()</code> reads the <code>SKILL.md</code> inside a <code>skill.load</code> span, recording path, version, sha256 and git commit. From now on every span also carries <code>skill</code>, <code>skillVersion</code> and <code>skillSha256</code>.</li>
   <li><b>Context assembled.</b> <code>[system prompt, SKILL.md body, user task]</code>. The skill message carries an internal tag (never sent to the model) so its tokens can be attributed.</li>
-  <li><b>Model call.</b> The wrapped client opens a <i>generation</i>, records the full request and a breakdown of its parts, calls the provider, then records the response and the provider-reported usage. It also adds the call to the run's ledger.</li>
+  <li><b>Model call.</b> The wrapped client opens a <i>generation</i>, records a breakdown of the request, calls the provider, then records provider-reported usage. Request and response content is captured only when explicitly enabled. It also adds the call to the run's ledger.</li>
   <li><b>Tool calls.</b> For each tool call in the response, a <code>tool.&lt;name&gt;</code> span records arguments, result and duration. If the tool calls the model, that call becomes a child generation and is counted against the tool. The result is appended to the context.</li>
   <li><b>Repeat</b> steps 5–6 until the model answers without tool calls (or <code>maxSteps</code> is reached).</li>
   <li><b>Summary.</b> The ledger's totals by skill and tool are written onto the root span and returned in <code>result.usage</code>.</li>
@@ -419,10 +419,10 @@ npx playwright show-report   <span class="c"># opens the report in the browser</
 <h3>C. Langfuse</h3>
 <ul class="small">
   <li><b>Tracing</b> → filter <i>Is Root Observation = true</i>, or <b>Sessions</b> → the run id: one trace per agent run.</li>
-  <li>Open <code>llm.call #N</code>: <b>Input</b> is the full context window; usage and cost are in the header; <b>Metadata → contextWindow.segments</b> is the breakdown.</li>
+  <li>Open <code>llm.call #N</code>: usage and cost are in the header; <b>Metadata → contextWindow.segments</b> is the breakdown. Full input is available only when explicitly enabled.</li>
   <li><code>agent.run</code> → <b>Metadata → usage</b> is the same object as <code>agent-usage.json</code>'s <code>usage</code>.</li>
   <li>Filter by tags, trace name, or metadata (<code>skill</code>, <code>testId</code>, <code>retry</code>); build dashboards of tokens and cost by skill over time.</li>
-  <li>Failed calls (e.g. an OpenAI 429) appear as <code>ERROR</code> observations with the provider message.</li>
+  <li>Failed calls (e.g. an OpenAI 429) appear as <code>ERROR</code> observations. Provider messages are omitted by default.</li>
 </ul>
 
 <!-- ============================ 11 ============================ -->
@@ -431,7 +431,8 @@ npx playwright show-report   <span class="c"># opens the report in the browser</
 <table>
   <tr><th>Control</th><th>Where</th><th>Effect</th></tr>
   <tr><td>Redaction</td><td><code>src/redact.ts</code>, applied before anything is recorded, again in the Langfuse <code>mask</code>, and in the local collector</td><td>Bearer tokens, API keys (OpenAI, GitHub, AWS, Langfuse), JWTs, <code>password=</code>/<code>token=</code> values and email addresses become <code>[REDACTED]</code>; <code>data:</code> screenshots become a placeholder</td></tr>
-  <tr><td>Metadata-only mode</td><td><code>OBSERVABILITY_CAPTURE=metadata-only</code></td><td>No prompt or response content at all; tokens, sizes and timings remain</td></tr>
+  <tr><td>Metadata-only mode (default)</td><td><code>OBSERVABILITY_CAPTURE=metadata-only</code></td><td>Prompt, response and error content is omitted; tokens, sizes and timings remain</td></tr>
+  <tr><td>Full capture (opt-in)</td><td><code>OBSERVABILITY_CAPTURE=full</code></td><td>Record redacted content; redaction is not guaranteed</td></tr>
   <tr><td>Size limits</td><td>Capture policy (200,000 chars) and tool results (20,000 chars)</td><td>Bounded spans and context</td></tr>
   <tr><td>Secrets</td><td><code>.env</code> (git-ignored), CI secrets</td><td>Keys never in code; <code>reports/</code> is git-ignored too</td></tr>
   <tr><td>Tool safety</td><td><code>playwright-cli</code> without a shell; command allow-list; guide paths confined to the skill folder</td><td>Model output cannot run arbitrary commands</td></tr>
@@ -581,7 +582,7 @@ test(<span class="s">'agent completes checkout'</span>, <span class="k">async</s
   <tr><td>OBS_LIVE=1</td><td>Enables the live specs</td></tr>
   <tr><td>OBS_RUN_ID</td><td>Run id: Langfuse session and report folder (default: CI run id or a local timestamp)</td></tr>
   <tr><td>OBS_REPORT_DIR</td><td>Report root (default <code>observability/reports</code>); <code>off</code> disables files</td></tr>
-  <tr><td>OBSERVABILITY_CAPTURE=metadata-only</td><td>Record no prompt or response content</td></tr>
+  <tr><td>OBSERVABILITY_CAPTURE</td><td><code>metadata-only</code> (default) or <code>full</code> (opt-in)</td></tr>
   <tr><td>NODE_USE_SYSTEM_CA=1</td><td>Trust OS certificates behind a TLS-intercepting proxy</td></tr>
   <tr><td>PLAYWRIGHT_CLI_BIN</td><td>Custom path to <code>playwright-cli</code></td></tr>
   <tr><td>SKILLS_DIR</td><td>Folder with the skill packs for the examples (default <code>observability/skills</code>)</td></tr>
@@ -591,7 +592,7 @@ test(<span class="s">'agent completes checkout'</span>, <span class="k">async</s
   <tr><td>src/instrumentation.ts</td><td>Tracer provider, Langfuse processor, context manager, flush/shutdown</td></tr>
   <tr><td>src/agent.ts</td><td>Agent loop, <code>agent.run</code> root span, trace attributes</td></tr>
   <tr><td>src/skill.ts</td><td><code>skill.load</code> span, frontmatter, hash, skill message, guide tool</td></tr>
-  <tr><td>src/llm.ts</td><td>Generation per model call: full context, usage, cost, breakdown</td></tr>
+  <tr><td>src/llm.ts</td><td>Generation per model call: usage, cost, breakdown and opt-in content</td></tr>
   <tr><td>src/context.ts</td><td>Splits requests and responses into segments; calibration</td></tr>
   <tr><td>src/tools.ts</td><td>Tool spans, nested-call attribution, error handling</td></tr>
   <tr><td>src/ledger.ts</td><td>Per-run totals by kind, skill and tool (<code>usage</code>)</td></tr>
@@ -617,7 +618,7 @@ test(<span class="s">'agent completes checkout'</span>, <span class="k">async</s
     [2, 1, 'body + version, sha256, tokens', true],
     ['loop-start'],
     [1, 3, 'complete(messages + tool definitions)'],
-    [3, 3, 'record full context · call provider'],
+    [3, 3, 'record metadata · call provider'],
     [3, 1, 'reply + usage → generation + ledger', true],
     [1, 4, 'executeToolCall(args)'],
     [4, 3, 'optional nested call (child generation)'],

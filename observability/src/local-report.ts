@@ -167,7 +167,7 @@ export function renderTraceReport(spans: SpanRecord[], title?: string): TraceRep
   const lines: string[] = [`# ${name}`, ''];
   lines.push(
     `- **status**: ${failed.length ? `ERROR in ${failed[0]!.name}: ${String(failed[0]!.statusMessage ?? '').slice(0, 200)}` : 'ok'}`,
-    `- **skill**: ${skill ? `${skill.metadata.skill}@${skill.metadata.version}` : '–'}${skill ? ` (\`${skill.metadata.path}\`)` : ''}`,
+    `- **skill**: ${skill ? `${skill.metadata.skill}@${skill.metadata.version}` : '–'}${skill?.metadata.path ? ` (\`${skill.metadata.path}\`)` : ''}`,
     `- **model(s)**: ${models.join(', ') || '–'}`,
     `- **duration**: ${n(root.durationMs)} ms, started ${root.startTime}`,
     `- **trace id**: \`${root.traceId}\` (session \`${root.trace.sessionId ?? '–'}\`)`,
@@ -176,16 +176,23 @@ export function renderTraceReport(spans: SpanRecord[], title?: string): TraceRep
 
   if (usage) {
     lines.push('## Totals', '');
+    if (usage.unreportedUsageCalls) {
+      lines.push(`Provider usage was unavailable for ${usage.unreportedUsageCalls} call(s); totals and attributions are incomplete.`, '');
+    }
+    if (usage.callsWithCachedInputUsage !== undefined && usage.callsWithCachedInputUsage < usage.llmCalls) {
+      lines.push('Cached input token totals are unavailable or incomplete.', '');
+    }
     lines.push(
       table(
         ['LLM calls', 'input tok', 'output tok', 'total tok', 'cached in', 'cost (USD)'],
         [[
           usage.llmCalls,
-          n(usage.inputTokens),
-          n(usage.outputTokens),
-          n(usage.totalTokens),
-          n(usage.cachedInputTokens),
-          usd(usage.costUsd) + (usage.unpricedCalls ? ` (+${usage.unpricedCalls} unpriced call(s))` : ''),
+          usage.llmCalls > (usage.unreportedUsageCalls ?? 0) ? n(usage.inputTokens) : '–',
+          usage.llmCalls > (usage.unreportedUsageCalls ?? 0) ? n(usage.outputTokens) : '–',
+          usage.llmCalls > (usage.unreportedUsageCalls ?? 0) ? n(usage.totalTokens) : '–',
+          (usage.callsWithCachedInputUsage ?? 0) > 0 ? n(usage.cachedInputTokens) : '–',
+          usd(usage.llmCalls > usage.unpricedCalls ? usage.costUsd : undefined) +
+            (usage.unpricedCalls ? ` (+${usage.unpricedCalls} unpriced call(s))` : ''),
         ]],
       ),
       '',
@@ -215,7 +222,7 @@ export function renderTraceReport(spans: SpanRecord[], title?: string): TraceRep
           has ? n(g.usage?.output) : '–',
           usd(callCost(g)),
           g.metadata.latencyMs ?? g.durationMs,
-          ...KIND_COLUMNS.map(([, kinds]) => (has ? n(byKind(kinds)) : '–')),
+          ...KIND_COLUMNS.map(([, kinds]) => (has && segments.length ? n(byKind(kinds)) : '–')),
         ];
       }),
     ),
@@ -269,6 +276,7 @@ export function renderTraceReport(spans: SpanRecord[], title?: string): TraceRep
     const c = callCost(s);
     if (c !== undefined) bits.push(usd(c));
     if (s.type === 'tool') bits.push(JSON.stringify(s.input ?? {}).slice(0, 80));
+    if (s.metadata.mcp === true) bits.push('MCP');
     if (s.level === 'ERROR') bits.push(`ERROR ${String(s.statusMessage ?? '').slice(0, 80)}`);
     return `${s.name}  ${bits.join('  ')}`;
   };
@@ -328,12 +336,17 @@ export async function writeRunSummary(runDir: string): Promise<string | undefine
   const topTool = (u?: RunUsageSummary) =>
     Object.entries(u?.byTool ?? {}).sort(([, a], [, b]) => b.attributedTokens - a.attributedTokens)[0]?.[0] ?? '–';
   const unpriced = total((u) => u.unpricedCalls);
+  const missingUsage = total((u) => u.unreportedUsageCalls ?? 0);
+  const calls = total((u) => u.llmCalls);
+  const tokens = (u: RunUsageSummary | undefined, value: number | undefined) =>
+    u && u.llmCalls > (u.unreportedUsageCalls ?? 0) ? n(value) : '–';
 
   const md = [
     `# Agent token report: ${runDir.split(/[\\/]/).pop()}`,
     '',
-    `${reports.length} agent run(s) · ${n(total((u) => u.llmCalls))} LLM calls · ${n(total((u) => u.totalTokens))} tokens · ${usd(total((u) => u.costUsd))}` +
+    `${reports.length} agent run(s) · ${n(calls)} LLM calls · ${calls > missingUsage ? n(total((u) => u.totalTokens)) : '–'} tokens · ${usd(calls > unpriced ? total((u) => u.costUsd) : undefined)}` +
       (unpriced ? ` (+${unpriced} unpriced call(s))` : ''),
+    ...(missingUsage ? [`Provider usage was unavailable for ${missingUsage} call(s); totals are incomplete.`, ''] : []),
     '',
     table(
       ['run', 'status', 'skill', 'model(s)', 'LLM calls', 'input', 'output', 'total', 'cost', 'most expensive tool', 'report'],
@@ -345,10 +358,10 @@ export async function writeRunSummary(runDir: string): Promise<string | undefine
           r.skill ? `${r.skill}@${r.skillVersion}` : '–',
           r.models.join(', '),
           r.usage?.llmCalls,
-          n(r.usage?.inputTokens),
-          n(r.usage?.outputTokens),
-          n(r.usage?.totalTokens),
-          usd(r.usage?.costUsd),
+          tokens(r.usage, r.usage?.inputTokens),
+          tokens(r.usage, r.usage?.outputTokens),
+          tokens(r.usage, r.usage?.totalTokens),
+          usd(r.usage && r.usage.llmCalls > r.usage.unpricedCalls ? r.usage.costUsd : undefined),
           topTool(r.usage),
           `[report](${relative(runDir, join(runDir, r.dir, 'report.md')).replace(/\\/g, '/')})`,
         ]),

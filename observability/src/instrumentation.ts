@@ -1,5 +1,5 @@
 import { LangfuseSpanProcessor } from '@langfuse/otel';
-import { setLangfuseTracerProvider } from '@langfuse/tracing';
+import { getLangfuseTracerProvider, setLangfuseTracerProvider } from '@langfuse/tracing';
 import { context } from '@opentelemetry/api';
 import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks';
 import type { SpanProcessor } from '@opentelemetry/sdk-trace-base';
@@ -51,20 +51,24 @@ export function initTracing(options: TracingOptions = {}): Tracing {
   }
 
   const provider = new NodeTracerProvider({ spanProcessors: [...processors, ...(options.extraProcessors ?? [])] });
+  const previousProvider = getLangfuseTracerProvider();
   setLangfuseTracerProvider(provider);
 
   // Without a context manager the active span is never propagated and every span becomes its own trace.
   const contextManager = new AsyncLocalStorageContextManager().enable();
-  context.setGlobalContextManager(contextManager);
+  const ownsContextManager = context.setGlobalContextManager(contextManager);
 
   return {
     exporting,
     flush: () => provider.forceFlush(),
     shutdown: async () => {
-      await provider.shutdown();
-      setLangfuseTracerProvider(null);
-      context.disable();
-      contextManager.disable();
+      try {
+        await provider.shutdown();
+      } finally {
+        if (getLangfuseTracerProvider() === provider) setLangfuseTracerProvider(previousProvider);
+        if (ownsContextManager) context.disable();
+        contextManager.disable();
+      }
     },
   };
 }

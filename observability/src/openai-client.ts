@@ -37,13 +37,13 @@ export async function createOpenAiClient(client?: unknown): Promise<LlmClient> {
             ?.filter((c) => c.type === 'function')
             .map((c) => ({ id: c.id, name: c.function.name, arguments: parseArgs(c.function.arguments) })),
         },
-        usage: {
-          inputTokens: usage?.prompt_tokens ?? 0,
-          outputTokens: usage?.completion_tokens ?? 0,
-          totalTokens: usage?.total_tokens ?? 0,
-          cachedInputTokens: usage?.prompt_tokens_details?.cached_tokens,
-          reasoningTokens: usage?.completion_tokens_details?.reasoning_tokens,
-        },
+        ...(usage && { usage: {
+          inputTokens: usage.prompt_tokens,
+          outputTokens: usage.completion_tokens,
+          totalTokens: usage.total_tokens,
+          cachedInputTokens: usage.prompt_tokens_details?.cached_tokens,
+          reasoningTokens: usage.completion_tokens_details?.reasoning_tokens,
+        } }),
       };
     },
   };

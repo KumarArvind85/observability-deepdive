@@ -30,6 +30,7 @@ async function collect(llm: LlmClient, task = TASK): Promise<{ spans: SpanRecord
       model: 'scripted-model',
       tools: (skill) => playwrightCliTools({ skill, exec: createDryRunExecutor() }),
       onTraceStart: (id) => (traceId = id),
+      capture: { mode: 'full' },
     });
   } catch (e) {
     error = e;
@@ -77,6 +78,23 @@ test('a failed run (e.g. provider 429) still produces a report with what was spe
   assert.equal(report.status, 'error');
   assert.match(report.markdown, /ERROR in .*429 You have no credits remaining/);
   assert.equal(report.usage!.llmCalls, 0);
+});
+
+test('reports missing provider usage without inventing token counts or a price', async () => {
+  const llm: LlmClient = {
+    async complete() {
+      return { message: { role: 'assistant', content: 'done' }, finishReason: 'stop', model: 'scripted-example' };
+    },
+  };
+  const { spans, error } = await collect(llm);
+  assert.equal(error, undefined);
+  const report = renderTraceReport(spans);
+  assert.equal(report.usage?.unreportedUsageCalls, 1);
+  assert.equal(report.usage?.unpricedCalls, 1);
+  assert.match(report.markdown, /usage was unavailable for 1 call/);
+  const generation = spans.find((s) => s.type === 'generation');
+  assert.equal(generation?.usage, undefined);
+  assert.equal(generation?.cost, undefined);
 });
 
 test('writes per-run files and a run summary across runs', async () => {

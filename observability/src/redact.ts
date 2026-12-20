@@ -29,7 +29,11 @@ const BUILT_IN_PATTERNS: RegExp[] = [
 const DATA_URI = /data:(image|video|audio|application)\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi;
 
 export function defaultCapturePolicy(env: NodeJS.ProcessEnv = process.env): CapturePolicy {
-  const mode = env.OBSERVABILITY_CAPTURE === 'metadata-only' ? 'metadata-only' : 'full';
+  const configured = env.OBSERVABILITY_CAPTURE;
+  if (configured !== undefined && configured !== 'metadata-only' && configured !== 'full') {
+    throw new Error('OBSERVABILITY_CAPTURE must be "metadata-only" or "full"');
+  }
+  const mode = configured ?? 'metadata-only';
   return { mode, maxStringChars: 200_000, extraPatterns: [] };
 }
 
@@ -68,14 +72,18 @@ export function capture(policy: CapturePolicy, value: unknown): unknown {
   return redactDeep(value, policy.extraPatterns, policy.maxStringChars);
 }
 
-/** Keeps structure and sizes but drops every string's content. */
+export function captureError(policy: CapturePolicy, message: string): string {
+  if (policy.mode === 'metadata-only') return '[error details omitted]';
+  const redacted = redactString(message, policy.extraPatterns);
+  return redacted.length > policy.maxStringChars
+    ? `${redacted.slice(0, policy.maxStringChars)}…[truncated ${redacted.length - policy.maxStringChars} chars]`
+    : redacted;
+}
+
+/** Keeps value sizes but drops content, including arbitrary object keys. */
 function summarizeShape(value: unknown): unknown {
   if (typeof value === 'string') return `[omitted: ${value.length} chars]`;
-  if (Array.isArray(value)) return value.map(summarizeShape);
-  if (value && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value).map(([k, v]) => [k, k === 'role' || k === 'name' ? v : summarizeShape(v)]),
-    );
-  }
-  return value;
+  if (Array.isArray(value)) return `[omitted: ${value.length} items]`;
+  if (value && typeof value === 'object') return `[omitted: ${Object.keys(value).length} fields]`;
+  return value == null ? value : '[omitted]';
 }
