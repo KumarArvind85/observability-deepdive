@@ -362,6 +362,7 @@ $env:LANGFUSE_PUBLIC_KEY = ""
 $env:LANGFUSE_SECRET_KEY = ""
 $env:OBS_REPORT_DIR = "off"
 npx tsx --test test\integration\openai-mcp.test.ts
+npx playwright install chromium
 npx playwright test --config test\integration\playwright.config.ts
 python -m pytest python\tests -q --html=pytest-report.html --self-contained-html
 python python\tests\check_html_report.py pytest-report.html
@@ -373,6 +374,11 @@ that test model, so this does not verify a live model's usage or streaming.
 The Node Playwright test checks its MCP report attachment and privacy; the
 Python checker inspects the pytest-html attachment. The test server requires
 the MCP SDK installed through the Python package's dependencies.
+
+The Node checks also exercise a streamed SDK run and concurrent MCP calls with
+a scripted model. A separate built-in-agent test clicks a synthetic page in
+real Chromium and checks its Playwright report attachment. These checks do not
+establish support for other agent harnesses or a live provider stream.
 
 Known limitation: in the Node SDK's default MCP path, the tested server's
 `isError` tool result reaches the model but is not exposed as an error on the
