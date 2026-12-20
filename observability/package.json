@@ -26,6 +26,11 @@
       "import": "./dist/openai-agents.js",
       "default": "./dist/openai-agents.js"
     },
+    "./langchain": {
+      "types": "./dist/langchain.d.ts",
+      "import": "./dist/langchain.js",
+      "default": "./dist/langchain.js"
+    },
     "./playwright-config": {
       "types": "./dist/playwright-config.d.ts",
       "import": "./dist/playwright-config.js",
@@ -64,13 +69,21 @@
     "openai": "^7.72.0"
   },
   "peerDependencies": {
+    "@langchain/core": "^1.5.6",
     "@openai/agents": "^0.23.2",
     "@playwright/test": "^1.65.0"
   },
   "peerDependenciesMeta": {
-    "@openai/agents": { "optional": true }
+    "@openai/agents": {
+      "optional": true
+    },
+    "@langchain/core": {
+      "optional": true
+    }
   },
   "devDependencies": {
+    "@langchain/core": "^1.5.6",
+    "@langchain/langgraph": "^1.8.1",
     "@openai/agents": "^0.23.2",
     "@playwright/test": "^1.65.0",
     "@types/node": "^22.0.0",

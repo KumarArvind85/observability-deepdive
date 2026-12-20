@@ -9,9 +9,10 @@ metadata:
 
 # Playwright agent observability
 
-Use this skill when a user wants to instrument the supported agent runtime or
-an OpenAI Agents SDK run in a Playwright project, inspect available token usage,
-tool calls, timing, and errors, or troubleshoot reports and Langfuse export.
+Use this skill when a user wants to instrument the supported agent runtime,
+an OpenAI Agents SDK run, or a Node.js LangChain/LangGraph run in a Playwright
+project; inspect available token usage, tool calls, timing, and errors; or
+troubleshoot reports and Langfuse export.
 
 ## Trust and privacy
 
@@ -31,15 +32,20 @@ tool calls, timing, and errors, or troubleshoot reports and Langfuse export.
 3. Use the `agentRun` fixture for the package's own runtime. For supported
    OpenAI Agents SDK versions, follow the README's experimental Node
    `observeOpenAIAgents` or Python `observe_openai_agents` instructions. MCP
-   markers cover SDK-reported function spans, not all MCP traffic; other
+   markers cover SDK-reported function spans, not all MCP traffic; unsupported
    harnesses and external agents are not automatically captured. In the Node
    SDK's default MCP path, tool error results may not appear as span errors.
    Configure `observer.mcpErrorExtractor(existingExtractor)` on each Node MCP
    server, or `observe_mcp_errors(existing_extractor)` on each Python MCP
    server, to report SDK-provided `isError` results without changing tool output.
-4. Run a focused offline test first. For Node check the `agent-report.md`,
-   `agent-usage.json`, and `agent-spans.jsonl` attachments; Python uses a
-   pytest-html JSON attachment. Calls without provider usage are incomplete.
+   For Node LangChain or LangGraph, follow the README's experimental
+   `observeLangChain` instructions and add its callback handler to the runnable.
+   Only propagated chain, model, tool and retriever callbacks are observed;
+   arbitrary MCP traffic and error results represented as data are not.
+4. Run a focused offline test first. Node attachments use the `agent`,
+   `openai-agent`, or `langchain` prefix followed by `-report.md`,
+   `-usage.json`, and `-spans.jsonl`; Python uses a pytest-html JSON
+   attachment. Calls without provider usage are incomplete.
 5. If the user opts in to Langfuse, use their existing environment or secret
    manager for credentials. Do not enable a remote exporter without permission.
 6. Summarize what was observed, what was unavailable, and any errors or

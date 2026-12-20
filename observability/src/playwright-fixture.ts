@@ -26,6 +26,11 @@ interface OpenAIAgentsObserver {
   }): Promise<T>;
 }
 type OpenAIAgentRunner = <T>(observer: OpenAIAgentsObserver, fn: () => Promise<T>, options?: { capture?: Partial<CapturePolicy> }) => Promise<T>;
+type LangChainRunner = <THandler, T>(
+  observer: { observe(fn: (handler: THandler) => Promise<T>, options?: { capture?: Partial<CapturePolicy>; onTraceStart?: (id: string) => void; sessionId?: string; metadata?: Record<string, string | number> }): Promise<T> },
+  fn: (handler: THandler) => Promise<T>,
+  options?: { capture?: Partial<CapturePolicy> },
+) => Promise<T>;
 
 async function attachReport(testInfo: TestInfo, localTraces: LocalTraceCollector, traceId: string | undefined, index: number, prefix: string): Promise<void> {
   const spans = traceId ? localTraces.take(traceId) : [];
@@ -57,7 +62,7 @@ async function attachReport(testInfo: TestInfo, localTraces: LocalTraceCollector
  * OBS_RUN_ID groups one run: it is the Langfuse session and the local report folder.
  * OBS_REPORT_DIR changes the report root (default "reports"); "off" disables the files.
  */
-export const test = base.extend<{ agentRun: AgentRunner; observeOpenAIAgents: OpenAIAgentRunner }, { tracing: Tracing; localTraces: LocalTraceCollector }>({
+export const test = base.extend<{ agentRun: AgentRunner; observeOpenAIAgents: OpenAIAgentRunner; observeLangChain: LangChainRunner }, { tracing: Tracing; localTraces: LocalTraceCollector }>({
   localTraces: [async ({}, use) => use(new LocalTraceCollector()), { scope: 'worker' }],
 
   tracing: [
@@ -115,6 +120,24 @@ export const test = base.extend<{ agentRun: AgentRunner; observeOpenAIAgents: Op
       } finally {
         await tracing.flush();
         await attachReport(testInfo, localTraces, traceId, index, 'openai-agent');
+      }
+    });
+  },
+  observeLangChain: async ({ tracing, localTraces }, use, testInfo) => {
+    let runs = 0;
+    await use(async (observer, fn, options) => {
+      const index = ++runs;
+      let traceId: string | undefined;
+      try {
+        return await observer.observe(fn, {
+          ...options,
+          onTraceStart: (id) => { traceId = id; },
+          sessionId: process.env.OBS_RUN_ID,
+          metadata: { testId: testInfo.testId, retry: testInfo.retry, workerIndex: testInfo.workerIndex },
+        });
+      } finally {
+        await tracing.flush();
+        await attachReport(testInfo, localTraces, traceId, index, 'langchain');
       }
     });
   },

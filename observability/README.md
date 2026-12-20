@@ -148,6 +148,45 @@ It requires the SDK server to expose `callToolResult`; without this setup the
 SDK's default path can discard the error flag. The tool result still reaches
 the agent, and error details are not copied into the observation.
 
+## LangChain and LangGraph for Node.js (experimental)
+
+Install `@langchain/core` `^1.5.6` alongside the local runtime package. For
+LangGraph, install a compatible `@langchain/langgraph` separately (the tests
+use `^1.8.1`). Pass the
+provided handler in the runnable's callback configuration, without replacing
+any callbacks your project already needs:
+
+```ts
+import { LangChainObserver } from 'playwright-skill-observability/langchain';
+import { test } from 'playwright-skill-observability/playwright';
+
+const observer = new LangChainObserver();
+
+test('agent', async ({ observeLangChain }) => {
+  // `graph` is your existing compiled LangGraph graph or LangChain runnable.
+  await observeLangChain(observer, (handler) =>
+    graph.invoke('Check the page', { callbacks: [handler] }),
+  );
+});
+```
+
+Add the handler to any existing callback list rather than discarding it. Await
+the whole invocation, including consuming streams inside the callback. Each
+run gets `langchain-report.md`, `langchain-usage.json`, and
+`langchain-spans.jsonl` Playwright attachments. With Langfuse configured, the
+same observations are exported there. Chain, model, tool and retriever callback
+events are captured when propagated to the handler; model usage is reported
+only when the provider exposes a supported usage field. Metadata-only capture
+is the default; names and identifiers may still contain sensitive information.
+
+This does not intercept external processes, arbitrary MCP requests, or
+uninstrumented clients. A tool-returned error represented as ordinary data,
+including an MCP error result, is not necessarily a callback error. The
+offline tests exercise actual LangGraph, LangChain callbacks and scripted
+models, including streaming and parallel runs. A synthetic LangGraph run was
+also verified in the Langfuse Cloud API and UI; live-provider validation for
+this adapter remains outstanding.
+
 ## Python and pytest-html (experimental)
 
 The Python package in [`python`](python) targets Python 3.10+ and
@@ -218,6 +257,7 @@ repository-specific walkthroughs below when using the SDK adapters.
 |---|---|---|
 | Node Playwright project using this package's agent runtime | `agentRun` fixture | Runs created with `agentRun`, including their instrumented model and tool calls |
 | Node Playwright project using OpenAI Agents SDK | `observeOpenAIAgents` fixture and `OpenAIAgentsObserver` | SDK spans inside the explicitly observed run |
+| Node Playwright project using LangChain or LangGraph | `observeLangChain` fixture and `LangChainObserver` | Propagated chain, model, tool and retriever callbacks inside the observed run |
 | Python pytest project using OpenAI Agents SDK | `observe_openai_agents` fixture | SDK spans inside the context manager; pytest-html gets a JSON attachment |
 | Other agents, harnesses, direct MCP clients or ordinary Playwright tests | Not automatically supported | No coverage unless separately instrumented by a supported integration |
 

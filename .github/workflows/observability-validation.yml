@@ -67,6 +67,9 @@ jobs:
             '@openai/agents@^0.23.2' '@playwright/test@^1.65.0'
           (cd "$RUNNER_TEMP/obs-consumer" && node --input-type=module -e \
             "await import('playwright-skill-observability/playwright'); await import('playwright-skill-observability/openai-agents')")
+          npm install --prefix "$RUNNER_TEMP/obs-consumer" '@langchain/core@^1.5.6'
+          (cd "$RUNNER_TEMP/obs-consumer" && node --input-type=module -e \
+            "await import('playwright-skill-observability/langchain')")
       - name: Test wheel in a clean Python environment
         run: |
           python -m pip wheel --no-deps ./python --wheel-dir "$RUNNER_TEMP"
