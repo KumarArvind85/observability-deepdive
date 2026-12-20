@@ -203,6 +203,10 @@ in [Release validation](#release-validation). Those tests now exercise a real
 local MCP server and actual SDK runners in both languages with a scripted
 model. They do not replace live provider, Langfuse UI or full release checks.
 
+**Live validation update:** synthetic Node and Python agent/MCP traces,
+including configured MCP error markers, were verified in the Langfuse Cloud v4
+UI and API. The model was scripted, so this is not live-provider validation.
+
 ## Consumer checklist and troubleshooting
 
 This section supplements the examples above and takes precedence over the
@@ -403,6 +407,10 @@ $env:OBS_LIVE_MODEL = "0"
 $env:OBS_TEST_PYTHON = (Get-Command python).Source
 node --use-system-ca --env-file=.env --import tsx test\integration\live-validation.ts
 ```
+
+For an approved synthetic MCP failure check, set `OBS_LIVE_MCP_ERROR=1`
+before the Node command above or the Python command below. Reset it to `0`
+for a successful tool call.
 
 For the Python plugin, install `truststore` in the test environment and set
 the Langfuse credentials and URL as process environment variables. With
