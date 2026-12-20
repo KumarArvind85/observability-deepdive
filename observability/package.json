@@ -1,10 +1,50 @@
 {
   "name": "playwright-skill-observability",
   "version": "0.1.0",
-  "private": true,
-  "description": "Langfuse tracing for agent runs that load playwright-skill SKILL.md files: full context window, token usage and per-tool attribution.",
+  "description": "OpenTelemetry and Langfuse observability for skill-based agents in Playwright tests.",
   "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./playwright": {
+      "types": "./dist/playwright-fixture.d.ts",
+      "import": "./dist/playwright-fixture.js",
+      "default": "./dist/playwright-fixture.js"
+    },
+    "./openai-agents": {
+      "types": "./dist/openai-agents.d.ts",
+      "import": "./dist/openai-agents.js",
+      "default": "./dist/openai-agents.js"
+    },
+    "./langchain": {
+      "types": "./dist/langchain.d.ts",
+      "import": "./dist/langchain.js",
+      "default": "./dist/langchain.js"
+    },
+    "./playwright-config": {
+      "types": "./dist/playwright-config.d.ts",
+      "import": "./dist/playwright-config.js",
+      "default": "./dist/playwright-config.js"
+    },
+    "./playwright-global-teardown": {
+      "types": "./dist/playwright-global-teardown.d.ts",
+      "import": "./dist/playwright-global-teardown.js",
+      "default": "./dist/playwright-global-teardown.js"
+    }
+  },
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepack": "npm run build",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts",
     "demo": "tsx --use-system-ca --env-file-if-exists=.env examples/run-playwright-cli-skill.ts",
@@ -28,7 +68,23 @@
   "optionalDependencies": {
     "openai": "^7.72.0"
   },
+  "peerDependencies": {
+    "@langchain/core": "^1.5.6",
+    "@openai/agents": "^0.23.2",
+    "@playwright/test": "^1.65.0"
+  },
+  "peerDependenciesMeta": {
+    "@openai/agents": {
+      "optional": true
+    },
+    "@langchain/core": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@langchain/core": "^1.5.6",
+    "@langchain/langgraph": "^1.8.1",
+    "@openai/agents": "^0.23.2",
     "@playwright/test": "^1.65.0",
     "@types/node": "^22.0.0",
     "tsx": "^4.20.0",

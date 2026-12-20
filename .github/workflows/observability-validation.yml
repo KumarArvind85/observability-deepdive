@@ -1,0 +1,99 @@
+name: Observability validation
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: observability
+    shell: bash
+
+jobs:
+  integration:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: '22'
+            python: '3.10'
+          - os: ubuntu-latest
+            node: '24'
+            python: '3.13'
+          - os: windows-latest
+            node: '22'
+            python: '3.13'
+          - os: windows-latest
+            node: '24'
+            python: '3.10'
+    runs-on: ${{ matrix.os }}
+    env:
+      LANGFUSE_PUBLIC_KEY: ''
+      LANGFUSE_SECRET_KEY: ''
+      OPENAI_API_KEY: ''
+      OBS_TEST_PYTHON: python
+      OBS_REPORT_DIR: 'off'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: observability/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: python -m pip install ./python
+      - run: npm run typecheck && npm test && npm run build
+      - run: npx tsx --test test/integration/openai-mcp.test.ts
+      - run: npx playwright test --config test/integration/playwright.config.ts --repeat-each=2 --workers=2
+      - run: |
+          python -m pytest python/tests -q --html=pytest-report.html --self-contained-html
+          python python/tests/check_html_report.py pytest-report.html
+      - name: Test packed npm consumer
+        run: |
+          npm pack --pack-destination "$RUNNER_TEMP"
+          version=$(node -p "require('./package.json').version")
+          mkdir -p "$RUNNER_TEMP/obs-consumer"
+          npm install --prefix "$RUNNER_TEMP/obs-consumer" \
+            "$RUNNER_TEMP/playwright-skill-observability-$version.tgz" \
+            '@openai/agents@^0.23.2' '@playwright/test@^1.65.0'
+          (cd "$RUNNER_TEMP/obs-consumer" && node --input-type=module -e \
+            "await import('playwright-skill-observability/playwright'); await import('playwright-skill-observability/openai-agents')")
+          npm install --prefix "$RUNNER_TEMP/obs-consumer" '@langchain/core@^1.5.6'
+          (cd "$RUNNER_TEMP/obs-consumer" && node --input-type=module -e \
+            "await import('playwright-skill-observability/langchain')")
+      - name: Test wheel in a clean Python environment
+        run: |
+          python -m pip wheel --no-deps ./python --wheel-dir "$RUNNER_TEMP"
+          python -m venv "$RUNNER_TEMP/obs-python"
+          if [ "$RUNNER_OS" = Windows ]; then
+            consumer_python="$RUNNER_TEMP/obs-python/Scripts/python.exe"
+          else
+            consumer_python="$RUNNER_TEMP/obs-python/bin/python"
+          fi
+          "$consumer_python" -m pip install "$RUNNER_TEMP"/playwright_agent_observability-*.whl
+          "$consumer_python" -m pytest python/tests -q --html=wheel-report.html --self-contained-html
+          "$consumer_python" python/tests/check_html_report.py wheel-report.html
+
+  skill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: pip install 'git+https://github.com/agentskills/agentskills.git@83021e2be457a9b6679148719c1f6074f0ad975e#subdirectory=skills-ref'
+      - run: skills-ref validate marketplace/playwright-agent-observability
+      - run: python marketplace/build_skill.py "$RUNNER_TEMP/playwright-agent-observability.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marketplace-skill
+          path: ${{ runner.temp }}/playwright-agent-observability.zip

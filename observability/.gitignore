@@ -1,6 +1,12 @@
 node_modules/
+.venv/
+dist/
 .env
 *.log
 test-results/
 reports/
 playwright-report/
+__pycache__/
+.pytest_cache/
+*.egg-info/
+python/build/

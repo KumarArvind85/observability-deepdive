@@ -4,13 +4,18 @@ Observability for AI agents that run Playwright skills (`SKILL.md`), built with 
 
 For every agent run inside a Playwright test it records:
 
-- **The complete context window** sent on each model call: system prompt, injected skill, tool definitions, history and tool results.
+- **Context-window statistics** per model call; optionally capture the full request, including system prompt, skill, tool definitions and history.
 - **Tokens** per call, as reported by the provider, plus how they split across the skill and each tool (including model calls made inside a tool).
 - **Cost** per call and per run.
 - **Latency** of every model call, tool call and the whole run.
 - **Which exact skill file** was loaded (version and sha256), and which test, retry and CI run produced the trace.
 
 You can view the results in three places: the **Playwright HTML report** (`agent-report.md`, `agent-usage.json` and `agent-spans.jsonl` attachments on each test), **local files** under `observability/reports/`, and **Langfuse** (optional).
+
+Other Playwright Test projects can install the built package and use its agent
+fixture; see [Use in another Playwright project](observability/README.md#use-in-another-playwright-project).
+It traces this project's agent runtime, not arbitrary external coding agents or
+ordinary Playwright tests automatically.
 
 ## Quick start
 
@@ -37,9 +42,9 @@ After `npm run e2e`:
    - **Tokens by tool and by skill.**
    - **Timeline:** the duration of every step.
 
-   `agent-usage.json` has the same numbers as JSON, and `agent-spans.jsonl` has the full requests and responses.
+   `agent-usage.json` has the same numbers as JSON. `agent-spans.jsonl` includes request and response content only when full capture is enabled.
 2. **Local files:** `observability/reports/<run-id>/summary.md` lists all agent runs of the test run, most expensive first. The console prints its path at the end of `npm run e2e`.
-3. **Langfuse:** go to **Tracing** (or **Sessions** → run id) and open a trace. Click an `llm.call` to see the full context window, tokens, cost and latency. The **Timeline** view shows latency as a waterfall.
+3. **Langfuse:** go to **Tracing** (or **Sessions** → run id) and open a trace. Click an `llm.call` to see tokens, cost and latency; full request content requires opt-in. The **Timeline** view shows latency as a waterfall.
 
 The step-by-step guide, including a table of where each metric appears, is in [observability/README.md → Generate and view the results](observability/README.md#generate-and-view-the-results-step-by-step).
 

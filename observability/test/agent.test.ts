@@ -5,6 +5,7 @@ import { after, before, describe, test } from 'node:test';
 import { runAgent, type AgentResult } from '../src/agent.js';
 import { createDryRunExecutor, playwrightCliTools } from '../src/playwright-cli-tools.js';
 import { createScriptedLlm } from '../src/scripted-llm.js';
+import { defaultCapturePolicy } from '../src/redact.js';
 import type { ChatMessage, Tool } from '../src/index.js';
 import { PLAYWRIGHT_CLI_SKILL_PATH, SCRIPT, TASK } from '../examples/playwright-cli-scenario.js';
 import { attr, byName, memoryTracing, parentId } from './helpers.js';
@@ -19,7 +20,7 @@ describe('playwright-cli skill run', () => {
   let result: AgentResult;
 
   before(async () => {
-    result = await runAgent({ task: TASK, skillPath: PLAYWRIGHT_CLI_SKILL_PATH, llm, model: 'scripted', tools: cliTools });
+    result = await runAgent({ task: TASK, skillPath: PLAYWRIGHT_CLI_SKILL_PATH, llm, model: 'scripted', tools: cliTools, capture: { mode: 'full' } });
     await m.tracing.flush();
   });
   after(() => m.close());
@@ -113,6 +114,12 @@ describe('playwright-cli skill run', () => {
 });
 
 describe('safety', () => {
+  test('capture mode defaults to metadata only and rejects invalid settings', () => {
+    assert.equal(defaultCapturePolicy({}).mode, 'metadata-only');
+    assert.equal(defaultCapturePolicy({ OBSERVABILITY_CAPTURE: 'full' }).mode, 'full');
+    assert.throws(() => defaultCapturePolicy({ OBSERVABILITY_CAPTURE: 'unknown' }), /OBSERVABILITY_CAPTURE/);
+  });
+
   test('redacts secrets in spans but the model still receives the real tool output', async () => {
     const m = memoryTracing();
     const secretTool: Tool = {
@@ -123,7 +130,7 @@ describe('safety', () => {
       { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'whoami', arguments: {} }] },
       { role: 'assistant', content: 'done' },
     ]);
-    await runAgent({ task: 't', skillPath: PLAYWRIGHT_CLI_SKILL_PATH, llm, model: 'm', tools: [secretTool] });
+    await runAgent({ task: 't', skillPath: PLAYWRIGHT_CLI_SKILL_PATH, llm, model: 'm', tools: [secretTool], capture: { mode: 'full' } });
     await m.tracing.flush();
 
     const sentToModel = llm.requests[1]!.messages.at(-1)!.content;
@@ -142,6 +149,7 @@ describe('safety', () => {
       task: 'confidential task', skillPath: PLAYWRIGHT_CLI_SKILL_PATH, llm, model: 'm', tools: [],
       capture: { mode: 'metadata-only' },
     });
+
     await m.tracing.flush();
     const everything = m.spans().map((s) => JSON.stringify(s.attributes)).join('\n');
     assert.doesNotMatch(everything, /confidential task|secret answer|Browser Automation with playwright-cli/);
@@ -149,6 +157,74 @@ describe('safety', () => {
     assert.ok((attr(gen, 'langfuse.observation.usage_details') as { input: number }).input > 0);
     assert.ok(r.usage.totalTokens > 0);
     await m.close();
+  });
+
+  test('default metadata-only mode omits tool arguments and error details', async () => {
+    const m = memoryTracing();
+    const llm = createScriptedLlm([
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'fail', arguments: { name: 'private-name', code: 12345, 'private-key': 'value' } }] },
+      { role: 'assistant', content: 'done' },
+    ]);
+    const tool: Tool = {
+      definition: { name: 'fail', description: 'x', parameters: { type: 'object' } },
+      execute: async () => { throw new Error('confidential-error-detail'); },
+    };
+    try {
+      await runAgent({ task: 'private-task', skillPath: PLAYWRIGHT_CLI_SKILL_PATH, llm, model: 'm', tools: [tool] });
+      await m.tracing.flush();
+      const everything = m.spans().map((s) => JSON.stringify(s.attributes)).join('\n');
+      assert.doesNotMatch(everything, /private-name|private-key|12345|confidential-error-detail|private-task/);
+      assert.match(everything, /error details omitted/);
+      assert.match(llm.requests[1]!.messages.at(-1)!.content, /confidential-error-detail/);
+    } finally {
+      await m.close();
+    }
+  });
+
+  test('full capture applies custom redaction to provider errors', async () => {
+    const m = memoryTracing();
+    const llm = { async complete(): Promise<never> { throw new Error('private-case-123'); } };
+    try {
+      await assert.rejects(runAgent({
+        task: 't', skillPath: PLAYWRIGHT_CLI_SKILL_PATH, llm, model: 'm', tools: [],
+        capture: { mode: 'full', extraPatterns: [/private-case-\d+/g] },
+      }), /private-case-123/);
+      await m.tracing.flush();
+      const everything = m.spans().map((s) => JSON.stringify({ attributes: s.attributes, status: s.status })).join('\n');
+      assert.doesNotMatch(everything, /private-case-123/);
+      assert.match(everything, /\[REDACTED\]/);
+    } finally {
+      await m.close();
+    }
+  });
+
+  test('metadata-only capture keeps provider error text out of OpenTelemetry status', async () => {
+    const m = memoryTracing();
+    const llm = { async complete(): Promise<never> { throw new Error('confidential-provider-error'); } };
+    try {
+      await assert.rejects(runAgent({ task: 't', skillPath: PLAYWRIGHT_CLI_SKILL_PATH, llm, model: 'm', tools: [] }),
+        /confidential-provider-error/);
+      await m.tracing.flush();
+      const everything = m.spans().map((s) => JSON.stringify({ attributes: s.attributes, status: s.status })).join('\n');
+      assert.doesNotMatch(everything, /confidential-provider-error/);
+    } finally {
+      await m.close();
+    }
+  });
+
+  test('metadata-only capture keeps missing skill paths out of trace errors', async () => {
+    const m = memoryTracing();
+    try {
+      await assert.rejects(runAgent({
+        task: 't', skillPath: 'confidential-missing-skill.md',
+        llm: createScriptedLlm([]), model: 'm', tools: [],
+      }));
+      await m.tracing.flush();
+      const everything = m.spans().map((s) => JSON.stringify({ attributes: s.attributes, status: s.status })).join('\n');
+      assert.doesNotMatch(everything, /confidential-missing-skill/);
+    } finally {
+      await m.close();
+    }
   });
 
   test('tool failures and policy violations become ERROR spans the model can read', async () => {

@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { promisify } from 'node:util';
 import { startActiveObservation } from '@langfuse/tracing';
+import { capture, captureError, defaultCapturePolicy } from './redact.js';
+import { currentRun } from './run-context.js';
 import { estimateTokens } from './tokens.js';
 import type { Tool } from './tools.js';
 import type { ChatMessage } from './types.js';
@@ -62,42 +64,53 @@ async function gitShortCommit(path: string): Promise<string | undefined> {
  * Loads a SKILL.md inside a `skill.load` span. The span records which exact
  * file version went into the context: path, version, sha256, size, tokens.
  */
-export function loadSkill(path: string): Promise<LoadedSkill> {
-  return startActiveObservation(
+export async function loadSkill(path: string): Promise<LoadedSkill> {
+  const outcome = await startActiveObservation(
     'skill.load',
     async (span) => {
-      const absolute = resolve(path);
-      const source = await readFile(absolute, 'utf8');
-      const { data, body } = parseFrontmatter(source);
-      const sha256 = createHash('sha256').update(source).digest('hex');
-      const skill: LoadedSkill = {
-        name: data.name ?? basename(dirname(absolute)),
-        description: data.description ?? '',
-        path: absolute,
-        dir: dirname(absolute),
-        version: data.version ?? data['metadata.version'] ?? sha256.slice(0, 12),
-        sha256,
-        body,
-        bytes: Buffer.byteLength(source),
-        estimatedTokens: estimateTokens(body),
-      };
-      span.update({
-        input: { path: absolute },
-        output: { name: skill.name, version: skill.version },
-        metadata: {
-          skill: skill.name,
+      const policy = currentRun()?.capture ?? defaultCapturePolicy();
+      try {
+        const absolute = resolve(path);
+        const source = await readFile(absolute, 'utf8');
+        const { data, body } = parseFrontmatter(source);
+        const sha256 = createHash('sha256').update(source).digest('hex');
+        const skill: LoadedSkill = {
+          name: data.name ?? basename(dirname(absolute)),
+          description: data.description ?? '',
           path: absolute,
-          version: skill.version,
+          dir: dirname(absolute),
+          version: data.version ?? data['metadata.version'] ?? sha256.slice(0, 12),
           sha256,
-          gitCommit: await gitShortCommit(absolute),
-          bytes: skill.bytes,
-          estimatedTokens: skill.estimatedTokens,
-        },
-      });
-      return skill;
+          body,
+          bytes: Buffer.byteLength(source),
+          estimatedTokens: estimateTokens(body),
+        };
+        span.update({
+          input: capture(policy, { path: absolute }),
+          output: { name: skill.name, version: skill.version },
+          metadata: {
+            skill: skill.name,
+            ...(policy.mode === 'full' && { path: capture(policy, absolute) }),
+            version: skill.version,
+            sha256,
+            gitCommit: await gitShortCommit(absolute),
+            bytes: skill.bytes,
+            estimatedTokens: skill.estimatedTokens,
+          },
+        });
+        return { ok: true as const, skill };
+      } catch (error) {
+        span.update({
+          level: 'ERROR',
+          statusMessage: captureError(policy, error instanceof Error ? error.message : String(error)),
+        });
+        return { ok: false as const, error };
+      }
     },
     { asType: 'span' },
   );
+  if (!outcome.ok) throw outcome.error;
+  return outcome.skill;
 }
 
 /** The message that injects a skill into the context, tagged for token attribution. */

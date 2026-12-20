@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto';
-import { test as base } from '@playwright/test';
+import { test as base, type TestInfo } from '@playwright/test';
 import { runAgent, type AgentResult, type AgentRunOptions } from './agent.js';
 import { initTracing, type Tracing } from './instrumentation.js';
+import { initializeObservabilityRun } from './playwright-config.js';
+import type { CapturePolicy } from './redact.js';
 import {
   LocalTraceCollector,
   renderTraceReport,
@@ -12,9 +13,42 @@ import {
 
 // playwright.config.ts sets OBS_RUN_ID before workers start, so all workers share it.
 // The fallback only applies when the fixture is used with a config that doesn't.
-process.env.OBS_RUN_ID ??= process.env.GITHUB_RUN_ID ?? `local-${randomUUID().slice(0, 8)}`;
+initializeObservabilityRun();
 
 type AgentRunner = (options: Omit<AgentRunOptions, 'correlation' | 'onTraceStart'>) => Promise<AgentResult>;
+interface OpenAIAgentsObserver {
+  observe<T>(fn: () => Promise<T>, options?: {
+    name?: string;
+    capture?: Partial<CapturePolicy>;
+    onTraceStart?: (id: string) => void;
+    sessionId?: string;
+    metadata?: Record<string, string | number>;
+  }): Promise<T>;
+}
+type OpenAIAgentRunner = <T>(observer: OpenAIAgentsObserver, fn: () => Promise<T>, options?: { capture?: Partial<CapturePolicy> }) => Promise<T>;
+type LangChainRunner = <THandler, T>(
+  observer: { observe(fn: (handler: THandler) => Promise<T>, options?: { capture?: Partial<CapturePolicy>; onTraceStart?: (id: string) => void; sessionId?: string; metadata?: Record<string, string | number> }): Promise<T> },
+  fn: (handler: THandler) => Promise<T>,
+  options?: { capture?: Partial<CapturePolicy> },
+) => Promise<T>;
+
+async function attachReport(testInfo: TestInfo, localTraces: LocalTraceCollector, traceId: string | undefined, index: number, prefix: string): Promise<void> {
+  const spans = traceId ? localTraces.take(traceId) : [];
+  if (!spans.length) return;
+  const title = testInfo.titlePath.slice(1).join(' > ');
+  const suffix = [testInfo.retry ? `retry ${testInfo.retry}` : '', index > 1 ? `run ${index}` : ''].filter(Boolean).join(', ');
+  const report = renderTraceReport(spans, suffix ? `${title} (${suffix})` : title);
+  const name = index > 1 ? `${prefix}-${index}` : prefix;
+  const { markdown, ...summary } = report;
+  await testInfo.attach(`${name}-report.md`, { body: markdown, contentType: 'text/markdown' });
+  await testInfo.attach(`${name}-usage.json`, { body: JSON.stringify(summary, null, 2), contentType: 'application/json' });
+  await testInfo.attach(`${name}-spans.jsonl`, { body: toJsonl(spans), contentType: 'application/x-ndjson' });
+  const runDir = runReportDir();
+  if (runDir) {
+    const dir = await writeTraceReport(runDir, report, spans);
+    testInfo.annotations.push({ type: 'agent-report', description: `${dir}/report.md` });
+  }
+}
 
 /**
  * Drop-in `test` for specs that drive an agent.
@@ -28,7 +62,7 @@ type AgentRunner = (options: Omit<AgentRunOptions, 'correlation' | 'onTraceStart
  * OBS_RUN_ID groups one run: it is the Langfuse session and the local report folder.
  * OBS_REPORT_DIR changes the report root (default "reports"); "off" disables the files.
  */
-export const test = base.extend<{ agentRun: AgentRunner }, { tracing: Tracing; localTraces: LocalTraceCollector }>({
+export const test = base.extend<{ agentRun: AgentRunner; observeOpenAIAgents: OpenAIAgentRunner; observeLangChain: LangChainRunner }, { tracing: Tracing; localTraces: LocalTraceCollector }>({
   localTraces: [async ({}, use) => use(new LocalTraceCollector()), { scope: 'worker' }],
 
   tracing: [
@@ -65,24 +99,45 @@ export const test = base.extend<{ agentRun: AgentRunner }, { tracing: Tracing; l
         return result;
       } finally {
         await tracing.flush();
-        const spans = traceId ? localTraces.take(traceId) : [];
-        if (spans.length) {
-          const suffix = [testInfo.retry ? `retry ${testInfo.retry}` : '', runs > 1 ? `run ${index}` : '']
-            .filter(Boolean)
-            .join(', ');
-          const report = renderTraceReport(spans, suffix ? `${testTitle} (${suffix})` : testTitle);
-          const name = runs > 1 ? `agent-${index}` : 'agent';
-          const { markdown, ...summary } = report;
-          await testInfo.attach(`${name}-report.md`, { body: markdown, contentType: 'text/markdown' });
-          await testInfo.attach(`${name}-usage.json`, { body: JSON.stringify(summary, null, 2), contentType: 'application/json' });
-          await testInfo.attach(`${name}-spans.jsonl`, { body: toJsonl(spans), contentType: 'application/x-ndjson' });
+        await attachReport(testInfo, localTraces, traceId, index, 'agent');
+      }
+    });
+  },
 
-          const runDir = runReportDir();
-          if (runDir) {
-            const dir = await writeTraceReport(runDir, report, spans);
-            testInfo.annotations.push({ type: 'agent-report', description: `${dir}/report.md` });
-          }
-        }
+  observeOpenAIAgents: async ({ tracing, localTraces }, use, testInfo) => {
+    let runs = 0;
+    await use(async (observer, fn, options) => {
+      const index = ++runs;
+      let traceId: string | undefined;
+      try {
+        return await observer.observe(fn, {
+          ...options,
+          name: 'openai-agents.run',
+          onTraceStart: (id) => { traceId = id; },
+          sessionId: process.env.OBS_RUN_ID,
+          metadata: { testId: testInfo.testId, retry: testInfo.retry, workerIndex: testInfo.workerIndex },
+        });
+      } finally {
+        await tracing.flush();
+        await attachReport(testInfo, localTraces, traceId, index, 'openai-agent');
+      }
+    });
+  },
+  observeLangChain: async ({ tracing, localTraces }, use, testInfo) => {
+    let runs = 0;
+    await use(async (observer, fn, options) => {
+      const index = ++runs;
+      let traceId: string | undefined;
+      try {
+        return await observer.observe(fn, {
+          ...options,
+          onTraceStart: (id) => { traceId = id; },
+          sessionId: process.env.OBS_RUN_ID,
+          metadata: { testId: testInfo.testId, retry: testInfo.retry, workerIndex: testInfo.workerIndex },
+        });
+      } finally {
+        await tracing.flush();
+        await attachReport(testInfo, localTraces, traceId, index, 'langchain');
       }
     });
   },

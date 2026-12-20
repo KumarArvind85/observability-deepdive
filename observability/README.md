@@ -2,13 +2,493 @@
 
 Traces what an agent actually did when it ran under a `SKILL.md` skill:
 
-- **The complete context window** sent on every model call (base prompt, the injected skill, tool definitions, history, tool results).
+- **Context-window statistics** on every model call; full request content is opt-in.
 - **Tokens** per call, as reported by the provider.
 - **Who consumed them**: how many tokens the skill itself costs, and what each tool costs (its schema, the arguments the model wrote, its result, and any model call made *inside* the tool).
-- **Which exact skill file** was loaded (path, version, sha256, git commit).
+- **Which exact skill file** was loaded (version, sha256, git commit; path in full-capture mode).
 - **Correlation** to the Playwright test and CI run.
 
 Playwright only executes browser actions. The agent runtime builds the context and calls the model, so that is what is instrumented, at the LLM-client boundary.
+
+## Use in another Playwright project
+
+The package supports Node.js 22.15+ and Playwright Test 1.65+. It is an ESM package;
+the example consumer uses `"type": "module"`. It runs this project's agent runtime;
+it does **not** automatically capture ordinary Playwright tests or external
+agents such as Copilot or Claude Code. OpenAI Agents SDK runs can be explicitly
+instrumented as described below.
+
+The package has not been published by these instructions. To try it locally, build a
+tarball from this folder, then install it in your Playwright project:
+
+```powershell
+# In the observability folder
+npm install
+npm pack
+
+# In the consuming project (replace the path with the actual tarball path)
+npm install -D C:\path\to\playwright-skill-observability-0.1.0.tgz @playwright/test typescript @types/node
+```
+
+In your Playwright config, initialize the run ID **before workers start** and
+optionally register the teardown to generate a combined summary:
+
+```ts
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
+import { defineConfig } from '@playwright/test';
+import { initializeObservabilityRun } from 'playwright-skill-observability/playwright-config';
+
+initializeObservabilityRun();
+const require = createRequire(join(process.cwd(), 'package.json'));
+
+export default defineConfig({
+  reporter: [['list'], ['html', { open: 'never' }]],
+  globalTeardown: require.resolve('playwright-skill-observability/playwright-global-teardown'),
+});
+```
+
+If you already use a global teardown, call this package's default teardown from
+your own instead of replacing it. Skip it if you do not need the combined
+`summary.md`; individual reports and attachments still work.
+
+Use the fixture in a test and supply your own skill, model client and tools:
+
+```ts
+import { join } from 'node:path';
+import { createScriptedLlm } from 'playwright-skill-observability';
+import { test, expect } from 'playwright-skill-observability/playwright';
+
+test('agent run', async ({ agentRun }) => {
+  const result = await agentRun({
+    task: 'Explain how you would test a login form.',
+    skillPath: join(process.cwd(), 'SKILL.md'),
+    llm: createScriptedLlm([{ role: 'assistant', content: 'Test valid and invalid login attempts.' }]),
+    model: 'scripted-example',
+    tools: [],
+  });
+  expect(result.stopReason).toBe('completed');
+});
+```
+
+The complete offline consumer, including its example skill, is in
+[`examples/consumer`](examples/consumer). To use it inside this checkout, run
+`npm run build` in the observability folder, then run `npm install` and
+`npm run typecheck` in `examples/consumer`. Its local dependency points to the
+package in this checkout and is installed as a copy. After changing the package,
+rebuild it and run `npm ci` in the consumer to refresh that copy. If copying the
+example elsewhere, replace the local dependency with the tarball installation
+above. Run `npx playwright test` in the consumer
+and open the HTML report to see the attachments. This scripted example
+does not launch a browser or use a real model. For real runs, use
+`createOpenAiClient()` with `OPENAI_API_KEY` or implement `LlmClient`, and supply
+your own tools or the exported Playwright CLI tools. The CLI tools require the
+Playwright CLI and browser to be installed separately.
+
+The config helper preserves `OBS_RUN_ID` if set, otherwise uses `GITHUB_RUN_ID`
+or a generated ID. All workers and teardown then share the same report folder.
+Without the helper, workers can generate separate IDs. Set `OBS_REPORT_DIR=off`
+to disable files, or change the report root with `OBS_REPORT_DIR`. Langfuse
+export is optional and requires `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY`.
+No `.env` file is loaded automatically in a consuming project. Reports can
+contain sensitive prompts and tool output if full capture is enabled; review
+[Privacy](#privacy). The fixture installs its own Langfuse provider and restores
+the previous provider on shutdown. Existing OpenTelemetry context managers are
+preserved, but concurrent tracing setups still require integration testing.
+
+## OpenAI Agents SDK (experimental)
+
+The JavaScript adapter targets `@openai/agents` 0.23.x. Install that SDK
+separately, then configure the observer once per Playwright worker **before**
+running an agent:
+
+```ts
+import { Agent, run, setTraceProcessors } from '@openai/agents';
+import { OpenAIAgentsObserver } from 'playwright-skill-observability/openai-agents';
+import { test } from 'playwright-skill-observability/playwright';
+
+const observer = new OpenAIAgentsObserver();
+setTraceProcessors([observer]); // replaces the SDK's existing processors
+
+test('agent', async ({ observeOpenAIAgents }) => {
+  const agent = new Agent({ name: 'browser assistant', instructions: 'Help test the site.' });
+  await observeOpenAIAgents(observer, () => run(agent, 'Check the login page.'));
+});
+```
+
+`setTraceProcessors` replaces all SDK processors, including its default OpenAI
+exporter. If you need existing processors, pass them explicitly after the
+observer: `setTraceProcessors([observer, ...existingProcessors])`. The observer
+must be first because the SDK does not await processor callbacks. Coordinate
+this global configuration with other instrumentation and do not replace it
+during a run. Tracing must be enabled. Await the entire run and consume any
+stream before leaving the fixture. The fixture attaches the existing local
+report files and flushes telemetry; configure Langfuse credentials as above.
+
+The adapter records SDK spans, including function calls that the SDK marks as
+MCP calls. It does not intercept arbitrary MCP traffic, browser actions,
+external processes, or uninstrumented harnesses. Some model providers do not
+expose per-call usage. In the JavaScript SDK Responses model, usage and model
+metadata may be unavailable when SDK sensitive-data tracing is disabled; the
+report marks usage as missing rather than zero. The SDK's sensitive-data and
+other exporter settings are independent of this package's capture policy.
+Enabling SDK sensitive-data tracing can expose prompts and responses to other
+SDK processors even when this package is metadata-only.
+
+To report MCP `isError` results, wrap the SDK server's custom-data extractor
+before constructing the agent:
+
+```ts
+// `server` is an existing MCPServerStdio, MCPServerStreamableHttp or MCPServerSSE.
+server.customDataExtractor = observer.mcpErrorExtractor(server.customDataExtractor);
+```
+
+The wrapper preserves an existing extractor and its returned custom data.
+It requires the SDK server to expose `callToolResult`; without this setup the
+SDK's default path can discard the error flag. The tool result still reaches
+the agent, and error details are not copied into the observation.
+
+## LangChain and LangGraph for Node.js (experimental)
+
+Install `@langchain/core` `^1.5.6` alongside the local runtime package. For
+LangGraph, install a compatible `@langchain/langgraph` separately (the tests
+use `^1.8.1`). Pass the
+provided handler in the runnable's callback configuration, without replacing
+any callbacks your project already needs:
+
+```ts
+import { LangChainObserver } from 'playwright-skill-observability/langchain';
+import { test } from 'playwright-skill-observability/playwright';
+
+const observer = new LangChainObserver();
+
+test('agent', async ({ observeLangChain }) => {
+  // `graph` is your existing compiled LangGraph graph or LangChain runnable.
+  await observeLangChain(observer, (handler) =>
+    graph.invoke('Check the page', { callbacks: [handler] }),
+  );
+});
+```
+
+Add the handler to any existing callback list rather than discarding it. Await
+the whole invocation, including consuming streams inside the callback. Each
+run gets `langchain-report.md`, `langchain-usage.json`, and
+`langchain-spans.jsonl` Playwright attachments. With Langfuse configured, the
+same observations are exported there. Chain, model, tool and retriever callback
+events are captured when propagated to the handler; model usage is reported
+only when the provider exposes a supported usage field. Metadata-only capture
+is the default; names and identifiers may still contain sensitive information.
+
+This does not intercept external processes, arbitrary MCP requests, or
+uninstrumented clients. A tool-returned error represented as ordinary data,
+including an MCP error result, is not necessarily a callback error. The
+offline tests exercise actual LangGraph, LangChain callbacks and scripted
+models, including streaming and parallel runs. A synthetic LangGraph run was
+also verified in the Langfuse Cloud API and UI; live-provider validation for
+this adapter remains outstanding.
+
+## Python and pytest-html (experimental)
+
+The Python package in [`python`](python) targets Python 3.10+ and
+`openai-agents` 0.27.x. From the repository, install it into the same environment
+as your pytest Playwright project with `pip install .\python`. It registers a
+pytest plugin and requires `pytest-html`. For example:
+
+```python
+from agents import Agent, Runner
+
+async def test_agent(observe_openai_agents):
+    with observe_openai_agents():
+        result = await Runner.run(Agent(name="assistant"), "Check the page")
+    assert result.final_output
+```
+
+Use the async pytest support already configured in your project and run
+`pytest --html=report.html --self-contained-html`. Each observed run adds a JSON
+attachment containing span timing, nesting, failures, available model usage
+and MCP markers. The Python adapter records metadata only; model and tool
+content are not captured. It creates Langfuse observations only when both
+`LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set. The Python SDK's
+default exporter is independent and may send traces to OpenAI: configure it
+according to your privacy requirements before running. SDK names and other
+metadata can themselves be sensitive. This integration is not a universal
+MCP or agent-harness interceptor.
+
+For Python MCP error reporting, configure the pytest plugin's
+`observe_mcp_errors` fixture when creating the server:
+
+```python
+async def test_mcp_agent(observe_openai_agents, observe_mcp_errors):
+    server = MCPServerStdio(
+        params={"command": "your-mcp-server", "args": []},
+        custom_data_extractor=observe_mcp_errors(),
+    )
+    async with server:
+        agent = Agent(name="assistant", mcp_servers=[server])
+        with observe_openai_agents():
+            await Runner.run(agent, "Check the page")
+```
+
+Import `MCPServerStdio` from `agents.mcp`. To preserve an existing extractor,
+pass it to `observe_mcp_errors(existing_extractor)`. An MCP error becomes an
+error in the local report and Langfuse without including its details.
+
+Both adapters are experimental: real MCP server, live provider, Langfuse UI,
+parallel-worker and marketplace release validation remain necessary before
+production or marketplace publication.
+
+**Validation update:** the preceding note predates the offline tests described
+in [Release validation](#release-validation). Those tests now exercise a real
+local MCP server and actual SDK runners in both languages with a scripted
+model. They do not replace live provider, Langfuse UI or full release checks.
+
+**Live validation update:** synthetic Node and Python agent/MCP traces,
+including configured MCP error markers, were verified in the Langfuse Cloud v4
+UI and API. The model was scripted, so this is not live-provider validation.
+
+## Consumer checklist and troubleshooting
+
+This section supplements the examples above and takes precedence over the
+repository-specific walkthroughs below when using the SDK adapters.
+
+### Choose the integration
+
+| Your project | Use | What is observed |
+|---|---|---|
+| Node Playwright project using this package's agent runtime | `agentRun` fixture | Runs created with `agentRun`, including their instrumented model and tool calls |
+| Node Playwright project using OpenAI Agents SDK | `observeOpenAIAgents` fixture and `OpenAIAgentsObserver` | SDK spans inside the explicitly observed run |
+| Node Playwright project using LangChain or LangGraph | `observeLangChain` fixture and `LangChainObserver` | Propagated chain, model, tool and retriever callbacks inside the observed run |
+| Python pytest project using OpenAI Agents SDK | `observe_openai_agents` fixture | SDK spans inside the context manager; pytest-html gets a JSON attachment |
+| Other agents, harnesses, direct MCP clients or ordinary Playwright tests | Not automatically supported | No coverage unless separately instrumented by a supported integration |
+
+The Node adapter requires `@openai/agents` `^0.23.2` as a separate optional
+peer dependency; the Python package requires `openai-agents>=0.27,<0.28`.
+These are different SDKs and version ranges. MCP coverage is limited to
+function spans marked by the SDK, not all MCP requests or other processes.
+These adapters have not yet been validated against a real MCP server, live
+provider or Langfuse UI. Do not treat them as production-ready.
+
+**Validation update:** local MCP server and SDK runner coverage has since been
+added; live provider and Langfuse UI verification remain outstanding.
+
+### First run: Node consumer
+
+1. Install the local npm tarball and configure Playwright as shown in
+   [Use in another Playwright project](#use-in-another-playwright-project).
+   Put a real `SKILL.md` in your project and use the `agentRun` example there,
+   or run the supplied [`examples/consumer`](examples/consumer) example.
+2. With no Langfuse keys configured, run `npx playwright test`, then
+   `npx playwright show-report`. Open the test and its **Attachments**:
+   `agent-report.md`, `agent-usage.json`, and `agent-spans.jsonl`.
+   The scripted example does not call a live model or launch a browser.
+3. If you need the OpenAI Agents SDK adapter, also install
+   `npm install -D @openai/agents@^0.23.2` and follow
+   [OpenAI Agents SDK](#openai-agents-sdk-experimental). The first observed
+   run uses `openai-agent-report.md`, `openai-agent-usage.json`, and
+   `openai-agent-spans.jsonl`; subsequent runs of that fixture in the same
+   test use numbered names such as `openai-agent-2-report.md`. The shown
+   `Agent` example calls a real model: supply your provider credentials and
+   budget before running it. It does not configure browser or MCP tools.
+4. The report files default to `reports/<OBS_RUN_ID>/` relative to the test
+   process's working directory. `OBS_REPORT_DIR=off` disables those files,
+   not Playwright attachments. Configure the optional global teardown to
+   generate the combined `summary.md`. Each fixture numbers its own runs;
+   preserve both the HTML report and any separately written files in CI.
+
+The detailed context-window and per-skill/tool attribution sections in the
+walkthrough below describe **this package's agent runtime**. The SDK adapter
+does not reconstruct those details; model, usage and cached-token information
+may be missing. A partial total covers only calls with reported usage, and an
+unavailable value is not a measured zero.
+
+### First run: Python consumer
+
+Install the local Python package in the Python environment used to run pytest,
+then verify the fixture and report without a model, browser or network exporter.
+These PowerShell commands assume this repository is available locally:
+
+```powershell
+# From the observability directory
+python -m pip install .\python
+$env:LANGFUSE_PUBLIC_KEY = ""
+$env:LANGFUSE_SECRET_KEY = ""
+```
+
+In the consuming project's `test_observability_smoke.py`, use this isolated
+smoke test:
+
+```python
+from agents import generation_span, set_trace_processors, set_tracing_disabled
+
+# Smoke test only: this replaces the SDK's existing processors.
+set_trace_processors([])
+set_tracing_disabled(False)
+
+
+def test_observability_smoke(observe_openai_agents):
+    with observe_openai_agents():
+        with generation_span(model="offline-example",
+                             usage={"input_tokens": 12, "output_tokens": 3}):
+            pass
+```
+
+Run `python -m pytest test_observability_smoke.py --html=report.html
+--self-contained-html` from the directory containing the test. Open
+`report.html`, expand the test, and inspect its **Agent observability** extra:
+the JSON should report one model call, 12 input tokens and 3 output tokens.
+This synthesizes an SDK span; it is not a real agent, model, MCP or Langfuse
+test. Do not copy `set_trace_processors([])` into an existing suite without
+understanding that it removes that suite's SDK exporters.
+
+For a real async agent, install and configure an async pytest plugin such as
+`pytest-asyncio` in your project, add `import pytest` and
+`@pytest.mark.asyncio` to the earlier `async def test_agent` example, and
+provide the model provider's credentials. The
+package does not install a browser or provide an agent's browser/MCP tools.
+Run within `observe_openai_agents()`, await all work and consume streams before
+exiting. The package registers its pytest fixture automatically when installed;
+the Python SDK's other tracing processors and their privacy settings remain
+independent.
+
+### Optional Langfuse setup and privacy
+
+1. Set **both** `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` in the test
+   process's environment or CI secret store; configure `LANGFUSE_BASE_URL` for
+   your Langfuse deployment as needed. Do not put keys in test files or reports.
+   The Python fixture rejects a partial key pair; Node only enables export when
+   both are present. Without a pair, local reporting is still available.
+2. After a run, inspect the relevant trace in the configured Langfuse project.
+   Node `agentRun` adds a `langfuse-trace` annotation on successful runs;
+   the Node SDK adapter's attachment includes the trace ID. Python's report
+   does not expose a Langfuse trace ID. Live UI behavior remains unverified.
+3. Metadata-only is the default for Node; Python currently records metadata
+   only. Names, test identifiers, timestamps and usage can still be sensitive.
+   The older Langfuse walkthrough below describes content visible **only with
+   full capture** where applicable: prompts, replies, tool inputs and outputs,
+   skill paths and provider error details are not shown by default.
+   Full capture in Node is an opt-in and pattern-based redaction is not a
+   guarantee. Other SDK exporters and the model provider have separate privacy
+   settings and may receive data independently.
+
+### Common problems
+
+| Symptom | Check |
+|---|---|
+| No Node attachments | Import `test` from `playwright-skill-observability/playwright`, call the appropriate fixture inside that test, enable the HTML reporter, and open the correct test attempt. |
+| Node SDK observer reports it is not registered | Enable SDK tracing and register the observer **first** before starting the run. `setTraceProcessors` replaces existing processors; preserve any required processors explicitly. |
+| Python fixture not found | Install the local Python package into the interpreter running `python -m pytest` and ensure pytest plugin autoloading has not been disabled. |
+| Python reports tracing is disabled or spans are unfinished | Enable SDK tracing, await the agent and any stream inside the context, and do not replace processors after the fixture registers. |
+| Missing tokens, model, costs or context details | The SDK/provider may not expose them; use the incomplete/missing indicators rather than assuming zero. SDK reports do not provide the built-in runtime's per-skill attribution. |
+| No Langfuse trace | Check both keys, deployment URL, network access, and exporter logs; ensure the run completed and had time to flush. Local attachments alone do not prove export succeeded. |
+| Unexpected remote trace data | Review OpenAI SDK and other exporter settings separately; this package's metadata-only policy does not control them. |
+
+For Python with Langfuse Cloud or self-hosted v4, setting
+`OBS_LANGFUSE_INGESTION_VERSION=4` opts into its v4 OTLP ingestion header.
+This option has been verified with Python `langfuse` 3.15; use a version
+supporting its `additional_headers` constructor argument. Leave it unset for
+older Langfuse installations. Invalid values fail the pytest fixture.
+
+## Release validation
+
+The workflow in
+[`../.github/workflows/observability-validation.yml`](../.github/workflows/observability-validation.yml)
+defines Windows/Linux, Node and Python checks, clean package-install smoke
+tests, and skill validation. A configured matrix is not evidence that every
+combination has passed: inspect the CI results for the release commit.
+
+To run the offline MCP checks locally from `observability` (PowerShell):
+
+```powershell
+# Install the Python package into the interpreter used for the tests.
+python -m pip install .\python
+$env:OBS_TEST_PYTHON = (Get-Command python).Source
+$env:LANGFUSE_PUBLIC_KEY = ""
+$env:LANGFUSE_SECRET_KEY = ""
+$env:OBS_REPORT_DIR = "off"
+npx tsx --test test\integration\openai-mcp.test.ts
+npx playwright install chromium
+npx playwright test --config test\integration\playwright.config.ts
+python -m pytest python\tests -q --html=pytest-report.html --self-contained-html
+python python\tests\check_html_report.py pytest-report.html
+```
+
+These tests launch a real local MCP server and actual OpenAI Agents SDK runners.
+The model is deliberately scripted, and model-generation spans are supplied by
+that test model, so this does not verify a live model's usage or streaming.
+The Node Playwright test checks its MCP report attachment and privacy; the
+Python checker inspects the pytest-html attachment. The test server requires
+the MCP SDK installed through the Python package's dependencies.
+
+The Node checks also exercise a streamed SDK run and concurrent MCP calls with
+a scripted model. A separate built-in-agent test clicks a synthetic page in
+real Chromium and checks its Playwright report attachment. These checks do not
+establish support for other agent harnesses or a live provider stream.
+
+Known limitation: in the Node SDK's default MCP path, the tested server's
+`isError` tool result reaches the model but is not exposed as an error on the
+SDK function span, so this adapter does not mark that observation as failed.
+Do not rely on the report to identify every MCP tool failure.
+
+**MCP error-reporting update:** the limitation above describes an unconfigured
+server. Use the opt-in Node or Python MCP extractor described above to report
+the SDK's `isError` flag. This covers server-reported tool results on supported
+SDK paths, not arbitrary MCP clients or uninstrumented harnesses.
+
+For an explicitly approved live Langfuse check, configure a dedicated test
+project's keys and `LANGFUSE_BASE_URL` in the process environment or `.env`.
+The following sends a synthetic local MCP run to that project and verifies
+usage, nesting, session correlation and metadata-only capture through the
+Langfuse v2 observations API (Langfuse Cloud or self-hosted v4):
+
+```powershell
+$env:OBS_LIVE_VALIDATION = "1"
+$env:OBSERVABILITY_CAPTURE = "metadata-only"
+$env:OBS_LIVE_MODEL = "0"
+$env:OBS_TEST_PYTHON = (Get-Command python).Source
+node --use-system-ca --env-file=.env --import tsx test\integration\live-validation.ts
+```
+
+For an approved synthetic MCP failure check, set `OBS_LIVE_MCP_ERROR=1`
+before the Node command above or the Python command below. Reset it to `0`
+for a successful tool call.
+
+For the Python plugin, install `truststore` in the test environment and set
+the Langfuse credentials and URL as process environment variables. With
+separate approval to send synthetic data to a v4 test project, run:
+
+```powershell
+$env:OBS_LIVE_VALIDATION = "1"
+$env:OBS_LANGFUSE_INGESTION_VERSION = "4"
+$env:OBS_LIVE_REPORT_PATH = "python-live-report.html"
+python python\tests\live_validation.py
+```
+
+The Python check uses the system trust store and verifies observations through
+the Langfuse API; it does not make a live model call.
+
+For a separately approved, potentially billable real model call, provide
+`OPENAI_API_KEY` and set `OBS_LIVE_MODEL=1`. This uses `gpt-4.1-mini`, one
+agent turn and a maximum of 32 output tokens; it does not exercise MCP in that
+mode. A 429, authentication failure, or unavailable API is a failed live
+check, not a pass. These synthetic tests replace the OpenAI SDK's tracing
+processor list, request sensitive SDK data to test usage, and apply this
+package's metadata-only capture; do not use that SDK setting on real data
+without independently reviewing every exporter.
+
+Before creating a skill ZIP, validate
+`marketplace/playwright-agent-observability` with the Agent Skills
+`skills-ref` validator. The workflow pins the reference validator revision.
+Then run `python marketplace\build_skill.py <output-zip>` from this directory.
+The ZIP contains only the skill and MIT license; inspect and test it in an
+authorized marketplace client before submission. The runtime packages are
+separate distributions and are not included in the ZIP.
+
+Release remains blocked until the CI matrix and clean installations pass for
+the release commit, an authorized live model and Langfuse project are tested,
+and the marketplace's current upload and listing requirements are verified.
+Use synthetic data and a dedicated project for live checks, compare the reports
+against the Langfuse trace, and review the SDK's independent exporters. Do not
+enable live tests or publish merely because the offline tests pass.
 
 ## Quick start
 
@@ -88,7 +568,7 @@ npx playwright show-report      # opens http://localhost:9323; Ctrl+C to stop
    - **Tokens by skill**: the skill's size in the first request, how many requests carried it, and the total over all requests.
    - **Timeline**: the span tree with the **duration of every step** (skill load, each model call, each tool call), tokens and cost per call, tool arguments, and errors.
 4. Expand **`agent-usage.json`** for the same numbers as JSON (fields explained in section 8 of the [guide PDF](docs/skill-observability-guide.pdf)).
-5. Click **`agent-spans.jsonl`** to download every span: the full request (all messages + tool definitions) and response of each model call, tool input/output, usage, cost and duration.
+5. Click **`agent-spans.jsonl`** to download every span: metadata, usage, cost and duration. Requests, responses and tool I/O are included only when full capture is enabled.
 
 ### 4. View it as local files
 
@@ -119,7 +599,7 @@ llm.call (inside summarize_page_snapshot) generation          1  253  13 0.00012
 1. Open your Langfuse project → **Tracing**. Filter **Is Root Observation = true** to get one row per agent run, with name, latency, tokens and cost columns. Or open **Sessions** → your run id (`OBS_RUN_ID`) to see all tests of one run together.
 2. Click a trace. The left side is the tree (`agent.run` → `skill.load`, `llm.call #N`, `tool.*`); each node shows its latency and, for model calls, tokens. **Timeline** shows the same tree as a latency waterfall.
 3. Click an **`llm.call`**:
-   - **Input**: the complete context window that was sent (messages and tool definitions).
+   - **Input**: a content-free summary by default; the request is captured only when full capture is enabled.
    - **Output**: the model's reply, including tool calls.
    - Header: model, latency, input/output tokens and cost.
    - **Metadata → `contextWindow.segments`**: how the input tokens split by part; `latencyMs`, `finishReason`.
@@ -138,7 +618,7 @@ Traces can take 10–30 seconds to appear. Failed calls show as `ERROR` with the
 | Latency per model call | Context window table (`ms`), Timeline | – | `durationMs`, `metadata.latencyMs` | each `llm.call`, Timeline view |
 | Latency per tool call | Timeline | – | `durationMs` on `tool.*` | each `tool.*` |
 | Run duration | Summary (`duration`) | `durationMs` | `durationMs` on `agent.run` | trace latency |
-| Complete context window | – (download `agent-spans.jsonl`) | – | `input` of `generation` spans | `llm.call` → Input |
+| Complete context window (full capture only) | – (download `agent-spans.jsonl`) | – | `input` of `generation` spans | `llm.call` → Input |
 | Context split (skill / tools / history / results) | Context window table | `usage.inputByKind` | `metadata.contextWindow.segments` | `llm.call` → Metadata |
 | Tokens per tool (incl. nested model calls) | Tokens by tool | `usage.byTool` | – | `agent.run` → Metadata → `usage` |
 | Tokens per skill | Tokens by skill | `usage.bySkill` | – | `agent.run` → Metadata → `usage` |
@@ -183,7 +663,7 @@ Resulting trace (one per agent run; the Playwright run id is the Langfuse *sessi
 ```
 agent.run                              input: task · output: answer · metadata.usage = run report
 ├─ skill.load                          path, version, sha256, gitCommit, bytes, estimatedTokens
-├─ llm.call #1  (generation)           input: FULL messages + tool definitions · usageDetails · contextWindow
+├─ llm.call #1  (generation)           input: metadata by default; full messages only if enabled · usageDetails · contextWindow
 ├─ tool.read_skill_guide               args, result, durationMs, resultTokensEstimated
 ├─ tool.playwright_cli                 args, result, durationMs
 ├─ llm.call #2
@@ -254,6 +734,7 @@ Things to keep in mind:
 
 - The context is what **your application sent** to the model client. It cannot show provider-internal instructions or hidden processing.
 - Providers report usage per request, not per skill or tool. The splits are attributions, not measurements. Don't add them to the run total: skill and tool views overlap (a skill guide read by `read_skill_guide` counts under both), and nested calls are already in the totals.
+- When a provider omits usage, the call is marked unreported and unpriced; run totals cover only calls with reported usage and are labeled incomplete.
 - Tool *results* are billed again on every later request as history; `resultTokensFirstSent` vs `resultTokensBilled` separates the two.
 - The tokenizer is exact for current OpenAI models and approximate for others.
 - Prompt caching: `input_cached_tokens` is recorded when the provider reports it, but the splits do not model cache discounts.
@@ -285,7 +766,7 @@ The same redacted spans that go to Langfuse are also collected in-process, so ev
 |---|---|
 | `agent-report.md` | Totals, context window per model call, tokens by tool and by skill, and a timeline tree. Shown inline, readable as plain text |
 | `agent-usage.json` | The same numbers as JSON |
-| `agent-spans.jsonl` | Every span: full requests (messages + tool definitions), responses, tool I/O, usage, cost. One JSON object per line |
+| `agent-spans.jsonl` | Every span: metadata, usage and cost; requests, responses and tool I/O only in full-capture mode. One JSON object per line |
 
 **On disk.** Under `reports/<OBS_RUN_ID>/` (git-ignored, since it holds prompts):
 
@@ -313,7 +794,8 @@ reports/local-20261211-165247/
 Prompts, page snapshots, screenshots and tool output can contain secrets and personal data.
 
 - [`src/redact.ts`](src/redact.ts) redacts bearer tokens, API keys, JWTs, `password=`/`token=` values and email addresses, and replaces `data:` media URIs (screenshots) with a placeholder, before anything is attached to a span. The Langfuse processor also applies it as a `mask`. Add patterns via `capture: { extraPatterns: [...] }`.
-- `OBSERVABILITY_CAPTURE=metadata-only` (or `capture: { mode: 'metadata-only' }`) drops all content but keeps token counts, segment sizes and timings.
+- Metadata-only capture is the default: prompt, response, tool argument and error content is omitted while token counts, segment sizes and timings remain. Explicitly enable full capture with `OBSERVABILITY_CAPTURE=full` or `capture: { mode: 'full' }`.
+- Metadata such as test titles, skill names, tool names, and model names is still recorded and can itself contain sensitive information. Avoid putting secrets in those identifiers.
 - Redaction is pattern-based and not a guarantee. Decide retention and access in Langfuse before enabling full capture on real data, and never run it against pages you are not authorized to test.
 - The model still receives the original, unredacted content; only the trace is redacted.
 - Never commit keys; `.env` is git-ignored here.
@@ -321,7 +803,7 @@ Prompts, page snapshots, screenshots and tool output can contain secrets and per
 ## Using it in your tests
 
 ```ts
-import { test, expect } from '<path>/observability/src/playwright-fixture.js';
+import { test, expect } from 'playwright-skill-observability/playwright';
 
 test('checkout', async ({ agentRun }) => {
   const r = await agentRun({ task, skillPath, llm, model, tools });

@@ -5,7 +5,7 @@ import type { LlmUsage } from './types.js';
 export interface CallRecord {
   step: number;
   model: string;
-  usage: LlmUsage;
+  usage?: LlmUsage;
   input: ContextSegment[];
   output: ContextSegment[];
   /** Set when the model call was made by a tool (a nested call), not by the agent loop. */
@@ -49,10 +49,13 @@ export interface SkillUsage {
 export interface RunUsageSummary {
   /** Provider-reported. All calls, including nested ones. */
   llmCalls: number;
+  /** Calls without provider-reported usage; token totals are partial when nonzero. */
+  unreportedUsageCalls: number;
   inputTokens: number;
   outputTokens: number;
   totalTokens: number;
   cachedInputTokens: number;
+  callsWithCachedInputUsage: number;
   /**
    * USD for calls with a known price: the run's price table (also sent to Langfuse) or the
    * local reference prices (report only). Calls to unknown models are counted in `unpricedCalls`.
@@ -82,10 +85,12 @@ export class UsageLedger {
   summary(): RunUsageSummary {
     const out: RunUsageSummary = {
       llmCalls: this.records.length,
+      unreportedUsageCalls: 0,
       inputTokens: 0,
       outputTokens: 0,
       totalTokens: 0,
       cachedInputTokens: 0,
+      callsWithCachedInputUsage: 0,
       costUsd: 0,
       unpricedCalls: 0,
       attribution:
@@ -107,10 +112,16 @@ export class UsageLedger {
     const seenResults = new Set<string>();
 
     for (const r of this.records) {
+      if (!r.usage) {
+        out.unreportedUsageCalls += 1;
+        out.unpricedCalls += 1;
+        continue;
+      }
       out.inputTokens += r.usage.inputTokens;
       out.outputTokens += r.usage.outputTokens;
       out.totalTokens += r.usage.totalTokens;
       out.cachedInputTokens += r.usage.cachedInputTokens ?? 0;
+      if (r.usage.cachedInputTokens !== undefined) out.callsWithCachedInputUsage += 1;
       out.costUsd += r.costUsd ?? 0;
       if (r.costUsd === undefined) out.unpricedCalls += 1;
 

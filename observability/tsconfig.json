@@ -10,5 +10,6 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["src", "test", "examples", "docs"]
+  "include": ["src", "test", "examples", "docs"],
+  "exclude": ["examples/consumer"]
 }

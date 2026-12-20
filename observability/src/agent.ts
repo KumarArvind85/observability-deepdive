@@ -1,5 +1,5 @@
 import { propagateAttributes, startActiveObservation } from '@langfuse/tracing';
-import { capture, defaultCapturePolicy, type CapturePolicy } from './redact.js';
+import { capture, captureError, defaultCapturePolicy, type CapturePolicy } from './redact.js';
 import { UsageLedger, type RunUsageSummary } from './ledger.js';
 import { withLangfuseGeneration } from './llm.js';
 import type { PriceRule } from './pricing.js';
@@ -72,17 +72,17 @@ export function runAgent(options: AgentRunOptions): Promise<AgentResult> {
       tags: options.tags,
       metadata: propagable(correlation),
     },
-    () =>
-      startActiveObservation(
+    async () => {
+      const outcome = await startActiveObservation(
         'agent.run',
         (root) =>
           runWith(state, async () => {
-            options.onTraceStart?.(root.traceId);
-            root.update({ input: capture(policy, { task: options.task, skillPath: options.skillPath, model: options.model }) });
             try {
+              options.onTraceStart?.(root.traceId);
+              root.update({ input: capture(policy, { task: options.task, skillPath: options.skillPath, model: options.model }) });
               const skill = await loadSkill(options.skillPath);
               // From here on every span carries which skill (and which exact file version) was active.
-              return await propagateAttributes(
+              const result = await propagateAttributes(
                 {
                   skillsAvailable: [{ name: skill.name }],
                   metadata: { skill: skill.name, skillVersion: skill.version, skillSha256: skill.sha256 },
@@ -97,18 +97,22 @@ export function runAgent(options: AgentRunOptions): Promise<AgentResult> {
                   return { ...result, traceId: root.traceId };
                 },
               );
+              return { ok: true as const, result };
             } catch (error) {
               root.update({
                 level: 'ERROR',
-                statusMessage: error instanceof Error ? error.message : String(error),
+                statusMessage: captureError(policy, error instanceof Error ? error.message : String(error)),
                 // Keep what was spent before the failure.
                 metadata: { usage: state.ledger.summary() },
               });
-              throw error;
+              return { ok: false as const, error };
             }
           }),
         { asType: 'agent' },
-      ),
+      );
+      if (!outcome.ok) throw outcome.error;
+      return outcome.result;
+    },
   );
 }
 

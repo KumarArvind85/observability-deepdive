@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "playwright-agent-observability"
+version = "0.1.0"
+description = "OpenAI Agents SDK observability for pytest Playwright projects"
+requires-python = ">=3.10"
+dependencies = [
+  "openai-agents>=0.27,<0.28",
+  "pytest>=8,<10",
+  "pytest-html>=4,<5",
+  "langfuse>=3,<4"
+]
+
+[project.entry-points.pytest11]
+playwright_agent_observability = "playwright_agent_observability.pytest_plugin"
+
+[tool.setuptools.packages.find]
+where = ["src"]

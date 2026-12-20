@@ -1,6 +1,6 @@
 import { startActiveObservation } from '@langfuse/tracing';
 import { analyzeAssistant, analyzeRequest, calibrate, type ContextSegment } from './context.js';
-import { capture, defaultCapturePolicy } from './redact.js';
+import { capture, captureError, defaultCapturePolicy } from './redact.js';
 import { priceCall, REFERENCE_PRICES, type CostSource } from './pricing.js';
 import { currentRun } from './run-context.js';
 import type { LlmClient, LlmRequest, LlmResponse } from './types.js';
@@ -35,87 +35,88 @@ export function withLangfuseGeneration(inner: LlmClient, options: { name?: strin
         ? `llm.call (inside ${insideTool})`
         : `${options.name ?? 'llm.call'}${step ? ` #${step}` : ''}`;
 
-      return startActiveObservation(
+      const outcome = await startActiveObservation(
         name,
         async (generation) => {
-          const inputSegments = analyzeRequest(request);
-          generation.update({
-            model: request.model,
-            modelParameters: {
-              ...(request.temperature !== undefined && { temperature: request.temperature }),
-              ...(request.maxOutputTokens !== undefined && { maxOutputTokens: request.maxOutputTokens }),
-            },
-            input: capture(policy, { messages: request.messages, tools: request.tools ?? [] }),
-            metadata: {
-              ...(step && { step }),
-              ...(insideTool && { insideTool }),
-              estimatedInputTokens: inputSegments.reduce((n, s) => n + s.estimatedTokens, 0),
-            },
-          });
-
-          const startedAt = Date.now();
-          let response: LlmResponse;
+          let startedAt = Date.now();
           try {
-            response = await inner.complete(request);
+            const inputSegments = analyzeRequest(request);
+            generation.update({
+              model: request.model,
+              modelParameters: {
+                ...(request.temperature !== undefined && { temperature: request.temperature }),
+                ...(request.maxOutputTokens !== undefined && { maxOutputTokens: request.maxOutputTokens }),
+              },
+              input: capture(policy, { messages: request.messages, tools: request.tools ?? [] }),
+              metadata: {
+                ...(step && { step }),
+                ...(insideTool && { insideTool }),
+                estimatedInputTokens: inputSegments.reduce((n, s) => n + s.estimatedTokens, 0),
+              },
+            });
+
+            startedAt = Date.now();
+            const response = await inner.complete(request);
+            const { usage } = response;
+            const servedModel = response.model ?? request.model;
+            const cost = usage ? priceCall(servedModel, usage, run?.pricing) : undefined;
+            // Reference prices only feed the local report; Langfuse prices known models itself.
+            const localCost = cost ?? (usage ? priceCall(servedModel, usage, REFERENCE_PRICES) : undefined);
+            const costSource: CostSource | undefined = cost ? 'price-table' : localCost ? 'reference' : undefined;
+            const input = usage ? calibrate(inputSegments, usage.inputTokens) : undefined;
+            const outputSegments = analyzeAssistant(response.message);
+            if (usage) calibrate(outputSegments, usage.outputTokens);
+
+            generation.update({
+              model: servedModel,
+              output: capture(policy, response.message),
+              ...(cost && { costDetails: { input: cost.input, output: cost.output, total: cost.total } }),
+              ...(usage && { usageDetails: {
+                input: usage.inputTokens,
+                output: usage.outputTokens,
+                total: usage.totalTokens,
+                ...(usage.cachedInputTokens !== undefined && { input_cached_tokens: usage.cachedInputTokens }),
+                ...(usage.reasoningTokens !== undefined && { output_reasoning_tokens: usage.reasoningTokens }),
+              } }),
+              metadata: {
+                latencyMs: Date.now() - startedAt,
+                finishReason: response.finishReason,
+                contextWindow: {
+                  method: input ? METHOD : 'tokenizer estimate; provider usage unavailable',
+                  ...(usage && { reportedInputTokens: usage.inputTokens }),
+                  estimatedInputTokens: input?.estimatedTotal ?? inputSegments.reduce((n, s) => n + s.estimatedTokens, 0),
+                  ...(input && { calibrationFactor: Number(input.factor.toFixed(3)) }),
+                  segments: inputSegments.map(brief),
+                },
+                outputBreakdown: outputSegments.map(brief),
+                ...(localCost && { localCost: { usd: localCost.total, source: costSource } }),
+              },
+            });
+
+            run?.ledger.record({
+              step: step ?? 0,
+              model: servedModel,
+              usage,
+              costUsd: localCost?.total,
+              costSource,
+              input: inputSegments,
+              output: outputSegments,
+              insideTool,
+            });
+            return { ok: true as const, response };
           } catch (error) {
             generation.update({
               level: 'ERROR',
-              statusMessage: error instanceof Error ? error.message : String(error),
+              statusMessage: captureError(policy, error instanceof Error ? error.message : String(error)),
               metadata: { latencyMs: Date.now() - startedAt },
             });
-            throw error;
+            return { ok: false as const, error };
           }
-
-          const { usage } = response;
-          const servedModel = response.model ?? request.model;
-          const cost = priceCall(servedModel, usage, run?.pricing);
-          // Reference prices only feed the local report; Langfuse prices known models itself.
-          const localCost = cost ?? priceCall(servedModel, usage, REFERENCE_PRICES);
-          const costSource: CostSource | undefined = cost ? 'price-table' : localCost ? 'reference' : undefined;
-          const input = calibrate(inputSegments, usage.inputTokens);
-          const outputSegments = analyzeAssistant(response.message);
-          calibrate(outputSegments, usage.outputTokens);
-
-          generation.update({
-            model: servedModel,
-            output: capture(policy, response.message),
-            ...(cost && { costDetails: { input: cost.input, output: cost.output, total: cost.total } }),
-            usageDetails: {
-              input: usage.inputTokens,
-              output: usage.outputTokens,
-              total: usage.totalTokens,
-              ...(usage.cachedInputTokens !== undefined && { input_cached_tokens: usage.cachedInputTokens }),
-              ...(usage.reasoningTokens !== undefined && { output_reasoning_tokens: usage.reasoningTokens }),
-            },
-            metadata: {
-              latencyMs: Date.now() - startedAt,
-              finishReason: response.finishReason,
-              contextWindow: {
-                method: METHOD,
-                reportedInputTokens: usage.inputTokens,
-                estimatedInputTokens: input.estimatedTotal,
-                calibrationFactor: Number(input.factor.toFixed(3)),
-                segments: inputSegments.map(brief),
-              },
-              outputBreakdown: outputSegments.map(brief),
-              ...(localCost && { localCost: { usd: localCost.total, source: costSource } }),
-            },
-          });
-
-          run?.ledger.record({
-            step: step ?? 0,
-            model: servedModel,
-            usage,
-            costUsd: localCost?.total,
-            costSource,
-            input: inputSegments,
-            output: outputSegments,
-            insideTool,
-          });
-          return response;
         },
         { asType: 'generation' },
       );
+      if (!outcome.ok) throw outcome.error;
+      return outcome.response;
     },
   };
 }
