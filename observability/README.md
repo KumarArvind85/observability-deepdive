@@ -10,6 +10,20 @@ Traces what an agent actually did when it ran under a `SKILL.md` skill:
 
 Playwright only executes browser actions. The agent runtime builds the context and calls the model, so that is what is instrumented, at the LLM-client boundary.
 
+## Get the runtime
+
+The Agensi skill ZIP includes an experimental runtime source snapshot in its
+`runtime` directory. In a source checkout, use the `observability` directory
+instead. The runtime packages are not published to npm or PyPI. Review the
+source and dependency requirements before installing.
+For Node.js, build a local tarball and install it in your Playwright project as
+described in [Use in another Playwright project](#use-in-another-playwright-project).
+For Python, use the same runtime directory and follow
+[Python and pytest-html](#python-and-pytest-html-experimental); install into
+the Python environment used by your tests. These experimental integrations do
+not imply universal agent or MCP coverage. Installing third-party dependencies
+may require network access to package registries.
+
 ## Use in another Playwright project
 
 The package supports Node.js 22.15+ and Playwright Test 1.65+. It is an ESM package;
@@ -22,8 +36,8 @@ The package has not been published by these instructions. To try it locally, bui
 tarball from this folder, then install it in your Playwright project:
 
 ```powershell
-# In the observability folder
-npm install
+# In the observability folder, or the skill's bundled runtime folder
+npm ci
 npm pack
 
 # In the consuming project (replace the path with the actual tarball path)
@@ -71,8 +85,9 @@ test('agent run', async ({ agentRun }) => {
 });
 ```
 
-The complete offline consumer, including its example skill, is in
-[`examples/consumer`](examples/consumer). To use it inside this checkout, run
+The complete offline consumer, including its example skill, is available in
+`examples/consumer` in the source checkout (not in the skill ZIP). To use it
+inside that checkout, run
 `npm run build` in the observability folder, then run `npm install` and
 `npm run typecheck` in `examples/consumer`. Its local dependency points to the
 package in this checkout and is installed as a copy. After changing the package,
@@ -190,9 +205,11 @@ this adapter remains outstanding.
 ## Python and pytest-html (experimental)
 
 The Python package in [`python`](python) targets Python 3.10+ and
-`openai-agents` 0.27.x. From the repository, install it into the same environment
-as your pytest Playwright project with `pip install .\python`. It registers a
-pytest plugin and requires `pytest-html`. For example:
+`openai-agents` 0.27.x. From the runtime directory, install it into the same
+environment as your pytest Playwright project. Run
+`python -m pip install .\python` on Windows or
+`python -m pip install ./python` on macOS and Linux.
+It registers a pytest plugin and requires `pytest-html`. For example:
 
 ```python
 from agents import Agent, Runner
@@ -479,9 +496,10 @@ Before creating a skill ZIP, validate
 `marketplace/playwright-agent-observability` with the Agent Skills
 `skills-ref` validator. The workflow pins the reference validator revision.
 Then run `python marketplace\build_skill.py <output-zip>` from this directory.
-The ZIP contains only the skill and MIT license; inspect and test it in an
-authorized marketplace client before submission. The runtime packages are
-separate distributions and are not included in the ZIP.
+The ZIP contains the skill, MIT license, and Node and Python runtime source
+with their installation metadata. It excludes dependencies and generated build
+outputs. Inspect and test the ZIP in an authorized marketplace client before
+submission.
 
 Release remains blocked until the CI matrix and clean installations pass for
 the release commit, an authorized live model and Langfuse project are tested,

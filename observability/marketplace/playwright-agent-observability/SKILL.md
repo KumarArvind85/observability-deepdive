@@ -4,7 +4,7 @@ description: Set up and investigate agent observability in a Playwright Test pro
 license: MIT
 compatibility: Node.js 22.15 or later and Playwright Test 1.65 or later, or Python 3.10 or later with pytest-html.
 metadata:
-  version: "0.1.0"
+  version: "0.1.2"
 ---
 
 # Playwright agent observability
@@ -26,9 +26,16 @@ troubleshoot reports and Langfuse export.
 
 1. Inspect the project's Playwright configuration, package manager, existing
    fixtures and tracing setup. Preserve them.
-2. Consult the package's README for its current installation and fixture
-   instructions. The package must be installed separately; this skill is not
-   the runtime. Do not invent a published npm package version or repository URL.
+2. The experimental runtime source is bundled in the `runtime` directory
+   alongside this `SKILL.md`. It is not published to npm or PyPI. Review that
+   local source and its dependencies with the user before installing.
+   With permission, use the bundled `runtime/README.md` for prerequisites and
+   fixture setup: in `runtime`, run `npm ci` and `npm pack`, then install the
+   resulting local tarball in the consuming Node project; or install the local
+   `runtime/python` directory into the Python environment used for pytest.
+   Installing third-party dependencies may access package registries; obtain
+   permission for that network access. Do not fetch runtime code from a
+   repository or claim it is a published package.
 3. Use the `agentRun` fixture for the package's own runtime. For supported
    OpenAI Agents SDK versions, follow the README's experimental Node
    `observeOpenAIAgents` or Python `observe_openai_agents` instructions. MCP

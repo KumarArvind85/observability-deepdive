@@ -92,6 +92,7 @@ jobs:
           python-version: '3.13'
       - run: pip install 'git+https://github.com/agentskills/agentskills.git@83021e2be457a9b6679148719c1f6074f0ad975e#subdirectory=skills-ref'
       - run: skills-ref validate marketplace/playwright-agent-observability
+      - run: python -m unittest discover -s marketplace -p 'test_*.py'
       - run: python marketplace/build_skill.py "$RUNNER_TEMP/playwright-agent-observability.zip"
       - uses: actions/upload-artifact@v4
         with:
