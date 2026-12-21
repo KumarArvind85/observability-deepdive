@@ -10,6 +10,28 @@ Traces what an agent actually did when it ran under a `SKILL.md` skill:
 
 Playwright only executes browser actions. The agent runtime builds the context and calls the model, so that is what is instrumented, at the LLM-client boundary.
 
+## Get the runtime
+
+The Agensi skill contains setup guidance, not the observability runtime. The
+runtime packages are not published to npm or PyPI. To obtain the current
+experimental implementation, clone the validation branch (Git is required):
+
+```powershell
+git clone --branch validation/observability-marketplace-20261220 --single-branch https://github.com/KumarArvind85/observability-deepdive.git
+cd observability-deepdive
+cd observability
+```
+
+If you already have this branch checked out, use its `observability` directory
+instead. Review the source and dependency requirements before installing.
+For Node.js, build a local tarball and install it in your Playwright project as
+described in [Use in another Playwright project](#use-in-another-playwright-project).
+For Python, use the same checkout and follow
+[Python and pytest-html](#python-and-pytest-html-experimental); install into
+the Python environment used by your tests. The validation branch is
+experimental and may change; these instructions do not imply universal agent
+or MCP coverage.
+
 ## Use in another Playwright project
 
 The package supports Node.js 22.15+ and Playwright Test 1.65+. It is an ESM package;
